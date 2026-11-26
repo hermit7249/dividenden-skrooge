@@ -1,8 +1,15 @@
+from datetime import datetime
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
+    QComboBox,
+    QFrame,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QSizePolicy,
+    QSlider,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
@@ -10,26 +17,347 @@ from PySide6.QtWidgets import (
 from core.finance import analyze_portfolio_vs_broker, calc_asset_projected_annual_gross, to_eur
 from ui.widgets.table_manager import create_managed_table
 
+MONTH_NAMES = {
+    "01": "Jan",
+    "02": "Feb",
+    "03": "Mär",
+    "04": "Apr",
+    "05": "Mai",
+    "06": "Jun",
+    "07": "Jul",
+    "08": "Aug",
+    "09": "Sep",
+    "10": "Okt",
+    "11": "Nov",
+    "12": "Dez",
+}
+
+
+def _safe_get(row, key, default=None):
+    if row is None:
+        return default
+    if isinstance(row, dict):
+        return row.get(key, default)
+    if hasattr(row, "keys") and key in row.keys():
+        return row[key]
+    return default
+
+
+def _extract_ym(date_str: str) -> tuple[str, str]:
+    s = str(date_str or "").strip()
+    if len(s) >= 7 and s[4] in ("-", "/", "."):
+        return s[:4], s[5:7]
+    for fmt in ("%d.%m.%Y", "%Y-%m-%d", "%Y/%m/%d"):
+        try:
+            dt = datetime.strptime(s[:10], fmt)
+            return f"{dt.year:04d}", f"{dt.month:02d}"
+        except ValueError:
+            continue
+    return "", ""
+
+
+def _asset_buy_price(asset) -> float:
+    for col in ("buy_price", "avg_price", "purchase_price", "cost_price"):
+        val = _safe_get(asset, col, None)
+        if val is not None and float(val or 0.0) > 0:
+            return float(val)
+    return 0.0
+
+
+class MonthlyDividendChart(QWidget):
+    """Leichtgewichtiges Balkendiagramm für Dividenden pro Monat (ohne Scrollbar-Artefakte)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.values: list[float] = [0.0] * 12
+        self.forecast_monthly: float = 0.0
+        self.title: str = "Dividenden pro Monat (EUR)"
+        self.setMinimumHeight(220)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+
+    def set_data(self, values: list[float], forecast_monthly: float, title: str):
+        self.values = (values + [0.0] * 12)[:12]
+        self.forecast_monthly = max(0.0, float(forecast_monthly or 0.0))
+        self.title = title
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        rect = self.rect()
+        bg = self.palette().base().color()
+        fg = self.palette().text().color()
+        muted = QColor(fg)
+        muted.setAlpha(150)
+        grid_col = QColor(fg)
+        grid_col.setAlpha(35)
+        bar_col = QColor("#2e7d32")
+        line_col = QColor("#d97706")
+
+        painter.fillRect(rect, bg)
+
+        title_font = QFont(self.font())
+        title_font.setBold(True)
+        painter.setFont(title_font)
+        painter.setPen(fg)
+        painter.drawText(12, 22, self.title)
+
+        left_pad = 54
+        right_pad = 16
+        top_pad = 36
+        bottom_pad = 36
+        plot_w = max(40, rect.width() - left_pad - right_pad)
+        plot_h = max(40, rect.height() - top_pad - bottom_pad)
+
+        max_val = max(self.values + [self.forecast_monthly, 1.0])
+        max_val *= 1.15
+
+        small_font = QFont(self.font())
+        small_font.setPointSize(max(8, small_font.pointSize() - 1))
+        painter.setFont(small_font)
+
+        # Horizontale Rasterlinien & Y-Achse
+        for step in range(4):
+            frac = step / 3.0
+            y = top_pad + plot_h - int(frac * plot_h)
+            val = frac * max_val
+            painter.setPen(QPen(grid_col, 1, Qt.PenStyle.DashLine))
+            painter.drawLine(left_pad, y, left_pad + plot_w, y)
+            painter.setPen(muted)
+            painter.drawText(4, y + 4, f"{val:.0f}€")
+
+        # Monatsbalken
+        months = list(MONTH_NAMES.values())
+        slot_w = plot_w / 12.0
+        bar_w = max(8.0, slot_w * 0.56)
+
+        for i, m_label in enumerate(months):
+            v = float(self.values[i] or 0.0)
+            bh = int((v / max_val) * plot_h) if max_val > 0 else 0
+            bx = left_pad + int(i * slot_w + (slot_w - bar_w) / 2.0)
+            by = top_pad + plot_h - bh
+
+            if bh > 0:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(bar_col)
+                painter.drawRoundedRect(bx, by, int(bar_w), bh, 3, 3)
+
+                painter.setPen(fg)
+                if v >= 1.0:
+                    painter.drawText(bx - 4, max(top_pad + 10, by - 3), f"{v:.0f}")
+
+            painter.setPen(muted)
+            painter.drawText(
+                left_pad + int(i * slot_w),
+                top_pad + plot_h + 8,
+                int(slot_w),
+                22,
+                Qt.AlignmentFlag.AlignCenter,
+                m_label,
+            )
+
+        # Prognose-Schnittlinie / Monat
+        if self.forecast_monthly > 0:
+            fy = top_pad + plot_h - int((self.forecast_monthly / max_val) * plot_h)
+            painter.setPen(QPen(line_col, 2, Qt.PenStyle.SolidLine))
+            painter.drawLine(left_pad, fy, left_pad + plot_w, fy)
+            painter.drawText(
+                left_pad + plot_w - 135,
+                max(top_pad + 12, fy - 5),
+                f"Prognose/M: {self.forecast_monthly:.2f}€",
+            )
+
+        painter.end()
+
+
+class AllocationChart(QWidget):
+    """Horizontale Balkenübersicht der eigenen Portfolio-Positionen (Wert & Kursgewinn)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.items: list[tuple[str, float, float]] = []
+        self.setMinimumHeight(220)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+
+    def set_items(self, items: list[tuple[str, float, float]]):
+        self.items = items[:7]
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        rect = self.rect()
+        bg = self.palette().base().color()
+        fg = self.palette().text().color()
+        muted = QColor(fg)
+        muted.setAlpha(150)
+
+        painter.fillRect(rect, bg)
+
+        title_font = QFont(self.font())
+        title_font.setBold(True)
+        painter.setFont(title_font)
+        painter.setPen(fg)
+        painter.drawText(12, 22, "Portfolio-Positionen (Wert EUR & Kursgewinn)")
+
+        if not self.items:
+            painter.setPen(muted)
+            painter.drawText(12, 55, "Noch keine Portfolio-Positionen vorhanden.")
+            painter.end()
+            return
+
+        max_val = max(max((v for _, v, _ in self.items), default=1.0), 1.0)
+        row_h = max(24, (rect.height() - 42) // len(self.items))
+        label_w = 115
+        bar_area_w = max(80, rect.width() - label_w - 145)
+
+        small_font = QFont(self.font())
+        small_font.setPointSize(max(8, small_font.pointSize() - 1))
+        painter.setFont(small_font)
+
+        for idx, (ticker, val_eur, gain_eur) in enumerate(self.items):
+            y = 36 + idx * row_h
+            bw = int((val_eur / max_val) * bar_area_w)
+            gain_col = QColor("#2e7d32") if gain_eur >= 0 else QColor("#c62828")
+
+            painter.setPen(fg)
+            painter.drawText(12, y + 14, ticker[:14])
+
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#2563eb"))
+            painter.drawRoundedRect(label_w, y + 3, max(4, bw), 13, 3, 3)
+
+            painter.setPen(fg)
+            painter.drawText(label_w + bar_area_w + 8, y + 14, f"{val_eur:,.0f}€")
+
+            painter.setPen(gain_col)
+            painter.drawText(label_w + bar_area_w + 68, y + 14, f"({gain_eur:+,.0f}€)")
+
+        painter.end()
+
 
 class DashboardView(QWidget):
     def __init__(self, db, parent=None):
         super().__init__(parent)
         self.db = db
         self._build_ui()
+        self._connect_signals()
         self.refresh()
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(8)
 
-        self.kpi_summary = QLabel()
-        self.kpi_summary.setTextFormat(Qt.TextFormat.RichText)
-        self.kpi_summary.setWordWrap(True)
-        layout.addWidget(self.kpi_summary)
+        # 1. Filter-, Layout- & Hebel-Leiste
+        filter_box = QGroupBox("Ansicht, Zeitraum & Diagramm-Größe einstellen")
+        filter_lay = QHBoxLayout(filter_box)
+        filter_lay.setContentsMargins(8, 6, 8, 6)
 
-        self.next_payout_lbl = QLabel()
-        self.next_payout_lbl.setTextFormat(Qt.TextFormat.RichText)
-        self.next_payout_lbl.setWordWrap(True)
-        layout.addWidget(self.next_payout_lbl)
+        filter_lay.addWidget(QLabel("Jahr:"))
+        self.year_combo = QComboBox()
+        self.year_combo.addItem("Alle Jahre", "ALL")
+        filter_lay.addWidget(self.year_combo)
+
+        filter_lay.addWidget(QLabel("Monat:"))
+        self.month_combo = QComboBox()
+        self.month_combo.addItem("Alle Monate", "ALL")
+        for m_code, m_name in MONTH_NAMES.items():
+            self.month_combo.addItem(f"{m_code} ({m_name})", m_code)
+        filter_lay.addWidget(self.month_combo)
+
+        filter_lay.addWidget(QLabel("Datum-Basis:"))
+        self.date_basis_combo = QComboBox()
+        self.date_basis_combo.addItem("Ex-Datum (ex_date)", "ex_date")
+        self.date_basis_combo.addItem("Zahltag (pay_date)", "pay_date")
+        filter_lay.addWidget(self.date_basis_combo)
+
+        filter_lay.addWidget(QLabel("Pro Monat:"))
+        self.monthly_mode_combo = QComboBox()
+        self.monthly_mode_combo.addItem("Jahresprognose / 12", "forecast_12")
+        self.monthly_mode_combo.addItem("Gebucht (Auswahl / Ø)", "booked_avg")
+        filter_lay.addWidget(self.monthly_mode_combo)
+
+        filter_lay.addWidget(QLabel("Diagramme:"))
+        self.chart_layout_combo = QComboBox()
+        self.chart_layout_combo.addItem("Nebeneinander", "side_by_side")
+        self.chart_layout_combo.addItem("Ganze Breite (Gestapelt)", "stacked")
+        filter_lay.addWidget(self.chart_layout_combo)
+
+        filter_lay.addWidget(QLabel("Höhe-Hebel:"))
+        self.height_slider = QSlider(Qt.Orientation.Horizontal)
+        self.height_slider.setRange(180, 520)
+        self.height_slider.setValue(220)
+        self.height_slider.setFixedWidth(120)
+        self.height_slider.setToolTip("Diagrammhöhe flexibel anpassen")
+        filter_lay.addWidget(self.height_slider)
+
+        self.height_lbl = QLabel("220px")
+        filter_lay.addWidget(self.height_lbl)
+
+        filter_lay.addStretch()
+        layout.addWidget(filter_box)
+
+        # 2. Top-Prio: Pro Monat + Kursgewinne + KPI-Karten
+        kpi_grid = QGridLayout()
+        kpi_grid.setSpacing(8)
+
+        self.monthly_card = self._make_kpi_card("Pro Monat (Prio 1)")
+        self.gain_card = self._make_kpi_card("Kursgewinne / -verluste")
+        self.portfolio_card = self._make_kpi_card("Eigenes Portfolio & Preise")
+        self.dividend_card = self._make_kpi_card("Dividenden (Jahr / Auswahl)")
+
+        kpi_grid.addWidget(self.monthly_card, 0, 0)
+        kpi_grid.addWidget(self.gain_card, 0, 1)
+        kpi_grid.addWidget(self.portfolio_card, 0, 2)
+        kpi_grid.addWidget(self.dividend_card, 0, 3)
+        layout.addLayout(kpi_grid)
+
+        # 3. Diagramme (flexibel nebeneinander oder ganze Breite gestapelt + Höhen-Hebel)
+        self.charts_container = QWidget()
+        self.charts_lay = QHBoxLayout(self.charts_container)
+        self.charts_lay.setContentsMargins(0, 0, 0, 0)
+        self.charts_lay.setSpacing(8)
+
+        self.monthly_chart = MonthlyDividendChart()
+        self.allocation_chart = AllocationChart()
+
+        self.c1_box = QGroupBox("Monatsübersicht & Prognose")
+        c1_lay = QVBoxLayout(self.c1_box)
+        c1_lay.setContentsMargins(4, 4, 4, 4)
+        c1_lay.addWidget(self.monthly_chart)
+
+        self.c2_box = QGroupBox("Portfolio-Gewichtung & Kursentwicklung")
+        c2_lay = QVBoxLayout(self.c2_box)
+        c2_lay.setContentsMargins(4, 4, 4, 4)
+        c2_lay.addWidget(self.allocation_chart)
+
+        self.charts_lay.addWidget(self.c1_box, stretch=3)
+        self.charts_lay.addWidget(self.c2_box, stretch=2)
+        layout.addWidget(self.charts_container)
+
+        # 4. Eigenes Portfolio (Positionen & aktuelle Preise) + Depot-Übersicht
+        tables_lay = QHBoxLayout()
+        tables_lay.setSpacing(8)
+
+        pf_box = QGroupBox("Eigenes Portfolio (Positionen, Preise & Kursgewinne)")
+        pf_lay = QVBoxLayout(pf_box)
+        self.portfolio_table = create_managed_table(
+            [
+                "Ticker",
+                "Wertpapier",
+                "Stück",
+                "Kurs (EUR)",
+                "Wert (EUR)",
+                "Kursgewinn (EUR)",
+                "Prognose/J (EUR)",
+            ]
+        )
+        pf_lay.addWidget(self.portfolio_table)
 
         depot_box = QGroupBox("Depot-Übersicht (Prognose vs. Gebucht)")
         depot_lay = QVBoxLayout(depot_box)
@@ -37,151 +365,304 @@ class DashboardView(QWidget):
             [
                 "Depot",
                 "Broker",
-                "Typ",
-                "Depotwert (ca. EUR)",
-                "Prognose / Jahr (EUR)",
+                "Depotwert (EUR)",
+                "Prognose/J (EUR)",
                 "Gebucht Netto (EUR)",
             ]
         )
         depot_lay.addWidget(self.depot_table)
-        layout.addWidget(depot_box, stretch=1)
 
-        payout_box = QGroupBox("Nächste Zahltage & Dividendentermine")
-        payout_lay = QVBoxLayout(payout_box)
-        self.payout_table = create_managed_table(
-            ["Zahltag", "Ticker", "Wertpapier", "Broker / Depot", "Status", "Betrag / Prognose"]
-        )
-        self.payout_table.setMaximumHeight(190)
-        payout_lay.addWidget(self.payout_table)
-        layout.addWidget(payout_box)
+        tables_lay.addWidget(pf_box, stretch=3)
+        tables_lay.addWidget(depot_box, stretch=2)
+        layout.addLayout(tables_lay, stretch=1)
+
+        self._apply_chart_height(self.height_slider.value())
+
+    def _connect_signals(self):
+        self.year_combo.currentIndexChanged.connect(self.refresh)
+        self.month_combo.currentIndexChanged.connect(self.refresh)
+        self.date_basis_combo.currentIndexChanged.connect(self.refresh)
+        self.monthly_mode_combo.currentIndexChanged.connect(self.refresh)
+        self.chart_layout_combo.currentIndexChanged.connect(self._apply_chart_layout)
+        self.height_slider.valueChanged.connect(self._apply_chart_height)
+
+    def _apply_chart_height(self, px: int):
+        self.height_lbl.setText(f"{px}px")
+        self.monthly_chart.setMinimumHeight(px)
+        self.monthly_chart.setMaximumHeight(px)
+        self.allocation_chart.setMinimumHeight(px)
+        self.allocation_chart.setMaximumHeight(px)
+        self.monthly_chart.update()
+        self.allocation_chart.update()
+
+    def _apply_chart_layout(self):
+        mode = self.chart_layout_combo.currentData() or "side_by_side"
+        old_lay = self.charts_container.layout()
+        if old_lay is not None:
+            old_lay.removeWidget(self.c1_box)
+            old_lay.removeWidget(self.c2_box)
+            QWidget().setLayout(old_lay)
+
+        if mode == "stacked":
+            new_lay = QVBoxLayout(self.charts_container)
+            new_lay.setContentsMargins(0, 0, 0, 0)
+            new_lay.setSpacing(8)
+            new_lay.addWidget(self.c1_box)
+            new_lay.addWidget(self.c2_box)
+        else:
+            new_lay = QHBoxLayout(self.charts_container)
+            new_lay.setContentsMargins(0, 0, 0, 0)
+            new_lay.setSpacing(8)
+            new_lay.addWidget(self.c1_box, stretch=3)
+            new_lay.addWidget(self.c2_box, stretch=2)
+
+        self.charts_lay = new_lay
+        self.charts_container.updateGeometry()
+
+    def _make_kpi_card(self, title: str) -> QFrame:
+        frame = QFrame()
+        frame.setFrameShape(QFrame.Shape.StyledPanel)
+        lay = QVBoxLayout(frame)
+        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setSpacing(2)
+
+        lbl_title = QLabel(f"<b>{title}</b>")
+        lbl_val = QLabel("0,00 EUR")
+        val_font = QFont(lbl_val.font())
+        val_font.setPointSize(max(12, val_font.pointSize() + 3))
+        val_font.setBold(True)
+        lbl_val.setFont(val_font)
+
+        lbl_sub = QLabel("")
+        lbl_sub.setWordWrap(True)
+
+        lay.addWidget(lbl_title)
+        lay.addWidget(lbl_val)
+        lay.addWidget(lbl_sub)
+
+        frame._val_label = lbl_val  # type: ignore[attr-defined]
+        frame._sub_label = lbl_sub  # type: ignore[attr-defined]
+        return frame
+
+    def _set_card(self, card: QFrame, main_text: str, sub_text: str):
+        card._val_label.setText(main_text)  # type: ignore[attr-defined]
+        card._sub_label.setText(sub_text)  # type: ignore[attr-defined]
+
+    def _sync_years(self, all_divs: list):
+        current_sel = self.year_combo.currentData() or "ALL"
+        years = set()
+        for d in all_divs:
+            for field in ("ex_date", "pay_date"):
+                y, _ = _extract_ym(_safe_get(d, field, ""))
+                if y:
+                    years.add(y)
+        sorted_years = sorted(years, reverse=True)
+
+        self.year_combo.blockSignals(True)
+        self.year_combo.clear()
+        self.year_combo.addItem("Alle Jahre", "ALL")
+        for y in sorted_years:
+            self.year_combo.addItem(y, y)
+        idx = self.year_combo.findData(current_sel)
+        self.year_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.year_combo.blockSignals(False)
 
     def refresh(self):
         portfolio_assets = list(self.db.get_assets(only_portfolio=True))
         all_divs = list(self.db.get_dividends())
+        self._sync_years(all_divs)
+
+        sel_year = self.year_combo.currentData() or "ALL"
+        sel_month = self.month_combo.currentData() or "ALL"
+        date_basis = self.date_basis_combo.currentData() or "ex_date"
+        monthly_mode = self.monthly_mode_combo.currentData() or "forecast_12"
+
         analysis = analyze_portfolio_vs_broker(portfolio_assets, all_divs)
+        forecast_annual_eur = float(analysis.get("total_forecast_eur") or 0.0)
+        forecast_monthly_eur = forecast_annual_eur / 12.0
 
-        forecast_total = float(analysis["total_forecast_eur"])
-        booked_total = float(analysis["total_booked_eur"])
-        diff_total = float(analysis["diff_eur"])
-
-        portfolio_value_eur = sum(
-            to_eur(float(a["shares"] or 0.0) * float(a["price"] or 0.0), a["currency"] or "EUR")
-            for a in portfolio_assets
-        )
-
-        self.kpi_summary.setText(
-            f"<b>Depotwert (ca.):</b> {portfolio_value_eur:,.2f} EUR   |   "
-            f"<b>Prognose / Jahr:</b> {forecast_total:,.2f} EUR   |   "
-            f"<b>Gebucht (Netto):</b> {booked_total:,.2f} EUR   |   "
-            f"<b>Differenz (Ist − Soll):</b> {diff_total:+,.2f} EUR"
-        )
-
-        # Nächste Zahltage aus geplanten Buchungen bzw. Portfolio-Positionen
-        upcoming: list[tuple[str, str, str, str, str, str]] = []
-        for d in all_divs:
-            pay_dt = str(d["pay_date"] or "").strip()
-            if not pay_dt:
-                continue
-            keys = d.keys() if hasattr(d, "keys") else []
-            depot_name = d["depot_name"] if "depot_name" in keys and d["depot_name"] else f"{d['broker']} Depot"
-            upcoming.append(
-                (
-                    pay_dt,
-                    str(d["ticker"]),
-                    str(d["asset_name"]),
-                    f"{d['broker']} / {depot_name}",
-                    str(d["status"]),
-                    f"{float(d['net_eur'] or 0.0):,.2f} EUR",
-                )
-            )
+        total_value_eur = 0.0
+        total_cost_eur = 0.0
+        pf_rows = []
+        chart_items = []
 
         for a in portfolio_assets:
-            pay_dt = str(a["next_pay_date"] or "").strip()
-            if not pay_dt:
+            ticker = str(_safe_get(a, "ticker", "") or "")
+            name = str(_safe_get(a, "name", "") or "")
+            shares = float(_safe_get(a, "shares", 0.0) or 0.0)
+            price = float(_safe_get(a, "price", 0.0) or 0.0)
+            currency = str(_safe_get(a, "currency", "EUR") or "EUR")
+
+            price_eur = to_eur(price, currency)
+            val_eur = to_eur(shares * price, currency)
+            buy_p = _asset_buy_price(a)
+            cost_eur = to_eur(shares * buy_p, currency) if buy_p > 0 else val_eur
+            gain_eur = (val_eur - cost_eur) if buy_p > 0 else 0.0
+            ann_eur = to_eur(calc_asset_projected_annual_gross(a), currency)
+
+            total_value_eur += val_eur
+            total_cost_eur += cost_eur
+
+            pf_rows.append((ticker, name, shares, price_eur, val_eur, gain_eur, ann_eur))
+            chart_items.append((ticker or name, val_eur, gain_eur))
+
+        total_gain_eur = total_value_eur - total_cost_eur if total_cost_eur > 0 else 0.0
+        gain_pct = (total_gain_eur / total_cost_eur * 100.0) if total_cost_eur > 0 else 0.0
+
+        month_sums = [0.0] * 12
+        filtered_net_eur = 0.0
+        all_years_count = max(
+            1,
+            len({
+                y
+                for d in all_divs
+                for y in [_extract_ym(_safe_get(d, date_basis, ""))[0]]
+                if y
+            }),
+        )
+
+        for d in all_divs:
+            dt_val = (
+                _safe_get(d, date_basis, "")
+                or _safe_get(d, "pay_date", "")
+                or _safe_get(d, "ex_date", "")
+            )
+            y, m = _extract_ym(dt_val)
+            net_eur = float(_safe_get(d, "net_eur", 0.0) or 0.0)
+
+            if sel_year != "ALL" and y != sel_year:
                 continue
-            keys = a.keys() if hasattr(a, "keys") else []
-            depot_name = a["depot_name"] if "depot_name" in keys and a["depot_name"] else f"{a['broker']} Depot"
-            ann_eur = to_eur(calc_asset_projected_annual_gross(a), a["currency"] or "EUR")
-            upcoming.append(
-                (
-                    pay_dt,
-                    str(a["ticker"]),
-                    str(a["name"]),
-                    f"{a['broker']} / {depot_name}",
-                    "Prognose",
-                    f"~{ann_eur:,.2f} EUR/J",
+
+            if m and m in MONTH_NAMES:
+                m_idx = int(m) - 1
+                month_sums[m_idx] += net_eur
+
+            if sel_month != "ALL" and m != sel_month:
+                continue
+
+            filtered_net_eur += net_eur
+
+        if monthly_mode == "booked_avg":
+            if sel_month != "ALL":
+                pro_monat_eur = filtered_net_eur
+                pro_monat_sub = (
+                    f"Monat {sel_month} ({'Ex-Datum' if date_basis == 'ex_date' else 'Zahltag'})"
                 )
-            )
-
-        upcoming.sort(key=lambda item: item[0])
-
-        if upcoming:
-            first_dt, first_tkr, first_name, first_src, first_st, first_amt = upcoming[0]
-            self.next_payout_lbl.setText(
-                f"<b>Nächster Zahltag:</b> {first_dt} — <b>{first_tkr}</b> ({first_name}) · "
-                f"{first_src} · <i>{first_st}</i> · <b>{first_amt}</b>"
-            )
+            else:
+                divisor = 12.0 if sel_year != "ALL" else float(all_years_count * 12)
+                pro_monat_eur = filtered_net_eur / divisor
+                pro_monat_sub = (
+                    f"Gebucht Ø/Monat · Prognose/M: {forecast_monthly_eur:,.2f} EUR"
+                )
         else:
-            self.next_payout_lbl.setText("<b>Nächster Zahltag:</b> Keine anstehenden Termine hinterlegt.")
+            pro_monat_eur = forecast_monthly_eur
+            pro_monat_sub = (
+                f"Jahresprognose: {forecast_annual_eur:,.2f} EUR/J · "
+                f"Gebucht: {filtered_net_eur:,.2f} EUR"
+            )
 
-        self.payout_table.setRowCount(0)
-        for row_vals in upcoming[:10]:
-            idx = self.payout_table.rowCount()
-            self.payout_table.insertRow(idx)
-            for c, val in enumerate(row_vals):
-                self.payout_table.setItem(idx, c, QTableWidgetItem(str(val)))
+        basis_label = "Ex-Datum" if date_basis == "ex_date" else "Zahltag"
+        self._set_card(
+            self.monthly_card,
+            f"{pro_monat_eur:,.2f} EUR / Monat",
+            pro_monat_sub,
+        )
+        self._set_card(
+            self.gain_card,
+            f"{total_gain_eur:+,.2f} EUR ({gain_pct:+.1f}%)",
+            f"Einstand: {total_cost_eur:,.2f} EUR → Aktuell: {total_value_eur:,.2f} EUR",
+        )
+        self._set_card(
+            self.portfolio_card,
+            f"{total_value_eur:,.2f} EUR",
+            f"{len(portfolio_assets)} Positionen im eigenen Portfolio",
+        )
+        self._set_card(
+            self.dividend_card,
+            f"{filtered_net_eur:,.2f} EUR",
+            f"Basis: {basis_label} · Jahr: {sel_year} · Monat: {sel_month}",
+        )
 
-        # Depot-Übersicht aufbauen
+        chart_title = f"Dividenden pro Monat ({basis_label}, Jahr: {sel_year})"
+        self.monthly_chart.set_data(month_sums, forecast_monthly_eur, chart_title)
+        chart_items.sort(key=lambda x: x[1], reverse=True)
+        self.allocation_chart.set_items(chart_items)
+
+        self.portfolio_table.setRowCount(0)
+        for ticker, name, shares, price_eur, val_eur, gain_eur, ann_eur in pf_rows:
+            idx = self.portfolio_table.rowCount()
+            self.portfolio_table.insertRow(idx)
+            vals = [
+                ticker,
+                name,
+                f"{shares:g}",
+                f"{price_eur:,.2f}",
+                f"{val_eur:,.2f}",
+                f"{gain_eur:+,.2f}",
+                f"{ann_eur:,.2f}",
+            ]
+            for c, v in enumerate(vals):
+                self.portfolio_table.setItem(idx, c, QTableWidgetItem(v))
+
         depots_meta: dict[str, dict] = {}
         if hasattr(self.db, "get_depots"):
             for dep in self.db.get_depots():
-                depots_meta[str(dep["name"])] = {
-                    "depot": str(dep["name"]),
-                    "broker": str(dep["broker"]),
-                    "type": str(dep["depot_type"]),
+                d_name = str(_safe_get(dep, "name", "") or "")
+                depots_meta[d_name] = {
+                    "depot": d_name,
+                    "broker": str(_safe_get(dep, "broker", "") or ""),
                     "value_eur": 0.0,
                     "forecast_eur": 0.0,
                     "booked_eur": 0.0,
                 }
 
         for a in portfolio_assets:
-            keys = a.keys() if hasattr(a, "keys") else []
-            d_name = str(a["depot_name"]) if "depot_name" in keys and a["depot_name"] else f"{a['broker']} Depot"
+            broker = str(_safe_get(a, "broker", "") or "")
+            d_name = str(_safe_get(a, "depot_name", "") or f"{broker} Depot")
             entry = depots_meta.setdefault(
                 d_name,
                 {
                     "depot": d_name,
-                    "broker": str(a["broker"]),
-                    "type": "Analyse / Beobachtung" if "donovia" in str(a["broker"]).lower() else "Echt-Depot",
+                    "broker": broker,
                     "value_eur": 0.0,
                     "forecast_eur": 0.0,
                     "booked_eur": 0.0,
                 },
             )
             entry["value_eur"] += to_eur(
-                float(a["shares"] or 0.0) * float(a["price"] or 0.0),
-                a["currency"] or "EUR",
+                float(_safe_get(a, "shares", 0.0) or 0.0)
+                * float(_safe_get(a, "price", 0.0) or 0.0),
+                str(_safe_get(a, "currency", "EUR") or "EUR"),
             )
             entry["forecast_eur"] += to_eur(
                 calc_asset_projected_annual_gross(a),
-                a["currency"] or "EUR",
+                str(_safe_get(a, "currency", "EUR") or "EUR"),
             )
 
         for d in all_divs:
-            keys = d.keys() if hasattr(d, "keys") else []
-            d_name = str(d["depot_name"]) if "depot_name" in keys and d["depot_name"] else f"{d['broker']} Depot"
+            dt_val = (
+                _safe_get(d, date_basis, "")
+                or _safe_get(d, "pay_date", "")
+                or _safe_get(d, "ex_date", "")
+            )
+            y, m = _extract_ym(dt_val)
+            if sel_year != "ALL" and y != sel_year:
+                continue
+            if sel_month != "ALL" and m != sel_month:
+                continue
+            broker = str(_safe_get(d, "broker", "") or "")
+            d_name = str(_safe_get(d, "depot_name", "") or f"{broker} Depot")
             entry = depots_meta.setdefault(
                 d_name,
                 {
                     "depot": d_name,
-                    "broker": str(d["broker"]),
-                    "type": "Analyse / Beobachtung" if "donovia" in str(d["broker"]).lower() else "Echt-Depot",
+                    "broker": broker,
                     "value_eur": 0.0,
                     "forecast_eur": 0.0,
                     "booked_eur": 0.0,
                 },
             )
-            entry["booked_eur"] += float(d["net_eur"] or 0.0)
+            entry["booked_eur"] += float(_safe_get(d, "net_eur", 0.0) or 0.0)
 
         self.depot_table.setRowCount(0)
         for item in depots_meta.values():
@@ -190,10 +671,9 @@ class DashboardView(QWidget):
             vals = [
                 item["depot"],
                 item["broker"],
-                item["type"],
                 f"{item['value_eur']:,.2f}",
                 f"{item['forecast_eur']:,.2f}",
                 f"{item['booked_eur']:,.2f}",
             ]
             for c, v in enumerate(vals):
-                self.depot_table.setItem(idx, c, QTableWidgetItem(str(v)))
+                self.depot_table.setItem(idx, c, QTableWidgetItem(v))
