@@ -1,6 +1,6 @@
 import os
 import sys
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QAction, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -8,12 +8,17 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
+    QScrollBar,
+    QSizePolicy,
     QStatusBar,
     QTabWidget,
     QToolBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
+
 from core.data_feeds import fetch_quote_from_source
 from core.theme import detect_theme_info
 from db.database import Database
@@ -90,32 +95,107 @@ class DividendSkroogeWindow(QMainWindow):
         self.db = db
         self.theme_info = theme_info
         self._calc_window: CalculatorWindow | None = None
+        self._filtered_widgets: set[int] = set()
         self.setWindowTitle("Dividendenmanager (Skrooge-Stil / Fedora KDE + Kvantum)")
         self.resize(1380, 880)
 
-        self._setup_menubar()
+        self._setup_top_menu_bar()
+        self.addToolBarBreak()
         self._setup_toolbar()
-        self._build_top_toolbar()
         self._setup_nav_dock()
         self._setup_sidebar_info_dock()
         self._setup_central_tabs()
         self._setup_statusbar()
 
+        self._suppress_stray_hcontainers()
+        QTimer.singleShot(0, self._suppress_stray_hcontainers)
+        QTimer.singleShot(150, self._suppress_stray_hcontainers)
+
+    def _is_stray_widget(self, w) -> bool:
+        if isinstance(w, QScrollBar):
+            parent = w.parentWidget()
+            if parent is not None and parent.objectName() == "qt_scrollarea_hcontainer":
+                if parent.width() < 80 or parent.y() < 0:
+                    return True
+            if w.x() < 20 and w.y() < 20 and w.width() < 80:
+                return True
+        if isinstance(w, QListWidget) and w is not getattr(self, "nav_list", None):
+            if not w.isVisible() or (w.width() < 30 or w.height() < 30):
+                if not w.hasFocus():
+                    return True
+        return False
+
+    def _hide_stray_widget(self, w):
+        if w is None:
+            return
+        w.hide()
+        w.setVisible(False)
+        w.resize(0, 0)
+        w.setMaximumSize(0, 0)
+        wid = id(w)
+        if wid not in self._filtered_widgets:
+            self._filtered_widgets.add(wid)
+            w.installEventFilter(self)
+
+    def _suppress_stray_hcontainers(self):
+        for sb in self.findChildren(QScrollBar):
+            if self._is_stray_widget(sb):
+                parent = sb.parentWidget()
+                self._hide_stray_widget(sb)
+                if parent is not None and parent.objectName() == "qt_scrollarea_hcontainer":
+                    self._hide_stray_widget(parent)
+
+        for lw in self.findChildren(QListWidget):
+            if self._is_stray_widget(lw):
+                self._hide_stray_widget(lw)
+
+        for _, view in getattr(self, "pages", []):
+            in_tab_widget = any(self.tabs.widget(i) is view for i in range(self.tabs.count()))
+            if not in_tab_widget and view.parentWidget() is self:
+                view.hide()
+
+    def eventFilter(self, watched, event):
+        if event.type() in (
+            QEvent.Type.Show,
+            QEvent.Type.Resize,
+            QEvent.Type.Move,
+            QEvent.Type.LayoutRequest,
+        ):
+            if isinstance(watched, QScrollBar) and self._is_stray_widget(watched):
+                self._hide_stray_widget(watched)
+                parent = watched.parentWidget()
+                if parent is not None and parent.objectName() == "qt_scrollarea_hcontainer":
+                    self._hide_stray_widget(parent)
+                return True
+
+            if (
+                isinstance(watched, QWidget)
+                and watched.objectName() == "qt_scrollarea_hcontainer"
+                and (watched.width() < 80 or watched.y() < 0)
+            ):
+                self._hide_stray_widget(watched)
+                return True
+
+            if isinstance(watched, QListWidget) and self._is_stray_widget(watched):
+                self._hide_stray_widget(watched)
+                return True
+
+        return super().eventFilter(watched, event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(0, self._suppress_stray_hcontainers)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        QTimer.singleShot(0, self._suppress_stray_hcontainers)
+
     def _create_calc_action(self) -> QAction:
-        action = QAction(QIcon.fromTheme("accessories-calculator"), "Rechner && Formeln", self)
+        action = QAction(QIcon.fromTheme("accessories-calculator"), "Rechner", self)
         action.setShortcut(QKeySequence("Ctrl+K"))
         action.setToolTip("Wirtschafts-Rechner & Formeln öffnen (Strg+K)")
         action.triggered.connect(self._open_calculator)
         return action
-
-    def _build_top_toolbar(self):
-        toolbar = QToolBar("Werkzeuge", self)
-        toolbar.setMovable(False)
-        self.addToolBar(toolbar)
-
-        if not hasattr(self, "calc_action"):
-            self.calc_action = self._create_calc_action()
-        toolbar.addAction(self.calc_action)
 
     def _open_calculator(self):
         if self._calc_window is None:
@@ -124,9 +204,25 @@ class DividendSkroogeWindow(QMainWindow):
         self._calc_window.raise_()
         self._calc_window.activateWindow()
 
-    def _setup_menubar(self):
-        mb = self.menuBar()
-        m_file = mb.addMenu("Datei")
+    def _setup_top_menu_bar(self):
+        menu_tb = QToolBar("Menüleiste", self)
+        menu_tb.setObjectName("TopMenuToolBar")
+        menu_tb.setMovable(False)
+        menu_tb.setFloatable(False)
+        menu_tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, menu_tb)
+
+        def _make_menu_button(text: str, menu: QMenu) -> QToolButton:
+            btn = QToolButton(menu_tb)
+            btn.setText(text)
+            btn.setMenu(menu)
+            btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+            btn.setMinimumWidth(85)
+            return btn
+
+        # 1. Datei
+        m_file = QMenu(self)
         act_reload = QAction(QIcon.fromTheme("view-refresh"), "Alle Ansichten aktualisieren", self)
         act_reload.triggered.connect(self.refresh_all)
         m_file.addAction(act_reload)
@@ -134,8 +230,10 @@ class DividendSkroogeWindow(QMainWindow):
         act_quit = QAction(QIcon.fromTheme("application-exit"), "Beenden", self)
         act_quit.triggered.connect(self.close)
         m_file.addAction(act_quit)
+        menu_tb.addWidget(_make_menu_button("Datei", m_file))
 
-        m_view = mb.addMenu("Ansicht")
+        # 2. Ansicht
+        m_view = QMenu(self)
         titles = [
             "Dashboard",
             "Aktien & ETFs finden",
@@ -150,16 +248,21 @@ class DividendSkroogeWindow(QMainWindow):
             act = QAction(t, self)
             act.triggered.connect(lambda _=False, i=idx: self.open_or_focus_tab(i))
             m_view.addAction(act)
+        menu_tb.addWidget(_make_menu_button("Ansicht", m_view))
 
-        m_tools = mb.addMenu("&Werkzeuge")
+        # 3. Werkzeuge
+        m_tools = QMenu(self)
         if not hasattr(self, "calc_action"):
             self.calc_action = self._create_calc_action()
         m_tools.addAction(self.calc_action)
+        menu_tb.addWidget(_make_menu_button("Werkzeuge", m_tools))
 
     def _setup_toolbar(self):
-        tb = QToolBar("Hauptwerkzeugleiste")
+        tb = QToolBar("Hauptwerkzeugleiste", self)
+        tb.setObjectName("MainToolbar")
         tb.setMovable(True)
-        self.addToolBar(tb)
+        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
 
         for label, icon_name, tab_idx in [
             ("Aktien & ETFs suchen", "edit-find", 1),
@@ -171,6 +274,11 @@ class DividendSkroogeWindow(QMainWindow):
             act = QAction(QIcon.fromTheme(icon_name), label, self)
             act.triggered.connect(lambda _=False, i=tab_idx: self.open_or_focus_tab(i))
             tb.addAction(act)
+
+        tb.addSeparator()
+        if not hasattr(self, "calc_action"):
+            self.calc_action = self._create_calc_action()
+        tb.addAction(self.calc_action)
 
         act_refresh = QAction(QIcon.fromTheme("view-refresh"), "Aktualisieren", self)
         act_refresh.triggered.connect(self.refresh_all)
@@ -248,14 +356,14 @@ class DividendSkroogeWindow(QMainWindow):
         self.tabs.tabCloseRequested.connect(self._close_tab)
         self.setCentralWidget(self.tabs)
 
-        self.dashboard_view = DashboardView(self.db, self)
-        self.finder_view = FinderView(self.db, self)
-        self.portfolio_view = PortfolioView(self.db, self)
-        self.dividends_view = DividendsView(self.db, self)
-        self.news_view = NewsView(self.db, self)
-        self.calendar_view = CalendarView(self.db, self)
-        self.analytics_view = AnalyticsView(self.db, self)
-        self.settings_view = SettingsView(self.db, self.theme_info, self)
+        self.dashboard_view = DashboardView(self.db, None)
+        self.finder_view = FinderView(self.db, None)
+        self.portfolio_view = PortfolioView(self.db, None)
+        self.dividends_view = DividendsView(self.db, None)
+        self.news_view = NewsView(self.db, None)
+        self.calendar_view = CalendarView(self.db, None)
+        self.analytics_view = AnalyticsView(self.db, None)
+        self.settings_view = SettingsView(self.db, self.theme_info, None)
 
         for view in (
             self.finder_view,
@@ -307,6 +415,8 @@ class DividendSkroogeWindow(QMainWindow):
                 self.tabs.setCurrentIndex(i)
                 self.nav_list.setCurrentRow(page_index)
                 return
+        widget.setParent(self.tabs)
+        widget.show()
         idx = self.tabs.addTab(widget, title)
         self.tabs.setCurrentIndex(idx)
         self.nav_list.setCurrentRow(page_index)
@@ -325,6 +435,7 @@ class DividendSkroogeWindow(QMainWindow):
         self.analytics_view.refresh()
         self.sidebar_info.refresh()
         self._update_status_text()
+        self._suppress_stray_hcontainers()
 
 
 def main():
