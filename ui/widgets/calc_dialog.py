@@ -1,7 +1,7 @@
 import ast
 import operator
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QDialog,
     QDoubleSpinBox,
@@ -11,7 +11,10 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
@@ -57,42 +60,74 @@ def _eval_math_expr(expr: str) -> float:
     return float(_visit(node))
 
 
+def _fmt_num(val: float) -> str:
+    return f"{val:.4f}".rstrip("0").rstrip(".") or "0"
+
+
 class CalculatorWindow(QDialog):
-    """Kleines KCalc-ähnliches Taschenrechner-Fenster mit Tab 'Formeln'."""
+    """KCalc-Fenster mit Rechenverlauf in der Mitte, flexiblem Layout und Tab 'Formeln'."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Wirtschafts-Rechner & Formeln")
         self.setWindowFlags(Qt.WindowType.Window)
-        self.resize(420, 480)
+        self.setMinimumSize(340, 380)
+        self.resize(440, 540)
         self._build_ui()
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), self, activated=self.close)
+
+    def _wrap_scroll(self, content: QWidget) -> QScrollArea:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setWidget(content)
+        return scroll
 
     def _build_ui(self):
         root = QVBoxLayout(self)
-        tabs = QTabWidget()
-        root.addWidget(tabs)
+        root.setContentsMargins(6, 6, 6, 6)
+        self.tabs = QTabWidget()
+        root.addWidget(self.tabs)
 
-        tabs.addTab(self._build_kcalc_tab(), "Taschenrechner")
-        tabs.addTab(self._build_formulas_tab(), "Formeln")
+        self.tabs.addTab(self._wrap_scroll(self._build_kcalc_tab()), "Taschenrechner")
+        self.tabs.addTab(self._wrap_scroll(self._build_formulas_tab()), "Formeln")
 
     def _build_kcalc_tab(self) -> QWidget:
         page = QWidget()
         lay = QVBoxLayout(page)
+        lay.setSpacing(6)
 
         self.display = QLineEdit("0")
         self.display.setAlignment(Qt.AlignmentFlag.AlignRight)
         font = QFont()
-        font.setPointSize(16)
+        font.setPointSize(15)
         font.setBold(True)
         self.display.setFont(font)
-        self.display.setMinimumHeight(44)
+        self.display.setMinimumHeight(38)
         self.display.returnPressed.connect(self._calc_equals)
         lay.addWidget(self.display)
 
-        self.status_lbl = QLabel("Tastatur oder Tasten nutzen – Enter berechnet")
-        lay.addWidget(self.status_lbl)
+        info_row = QHBoxLayout()
+        self.status_lbl = QLabel("Bereit (Enter = berechnen)")
+        btn_clear_hist = QPushButton("Verlauf leeren")
+        btn_clear_hist.clicked.connect(self._clear_history)
+        info_row.addWidget(self.status_lbl, stretch=1)
+        info_row.addWidget(btn_clear_hist)
+        lay.addLayout(info_row)
+
+        # Nutzt die mittlere Fläche sinnvoll für Rechenschritte & Formel-Übernahmen
+        hist_box = QGroupBox("Rechenverlauf (Doppelklick übernimmt Wert)")
+        hist_lay = QVBoxLayout(hist_box)
+        hist_lay.setContentsMargins(4, 4, 4, 4)
+        self.history_list = QListWidget()
+        self.history_list.setMinimumHeight(80)
+        self.history_list.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.history_list.itemDoubleClicked.connect(self._use_history_item)
+        hist_lay.addWidget(self.history_list)
+        lay.addWidget(hist_box, stretch=1)
 
         grid = QGridLayout()
+        grid.setSpacing(4)
         buttons = [
             ("C", 0, 0),
             ("⌫", 0, 1),
@@ -117,7 +152,8 @@ class CalculatorWindow(QDialog):
         ]
         for label, r, c in buttons:
             btn = QPushButton(label)
-            btn.setMinimumHeight(40)
+            btn.setMinimumHeight(32)
+            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
             if label == "C":
                 btn.clicked.connect(self._clear_display)
             elif label == "⌫":
@@ -131,10 +167,17 @@ class CalculatorWindow(QDialog):
         lay.addLayout(grid)
 
         fin_row = QHBoxLayout()
+        fin_row.setSpacing(4)
         btn_tax = QPushButton("-26,375% Steuer")
+        btn_tax.setMinimumHeight(30)
+        btn_tax.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         btn_tax.clicked.connect(self._apply_tax_deduction)
+
         btn_vat = QPushButton("+19% MwSt.")
+        btn_vat.setMinimumHeight(30)
+        btn_vat.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         btn_vat.clicked.connect(lambda: self._apply_pct_factor(1.19))
+
         fin_row.addWidget(btn_tax)
         fin_row.addWidget(btn_vat)
         lay.addLayout(fin_row)
@@ -144,6 +187,7 @@ class CalculatorWindow(QDialog):
     def _build_formulas_tab(self) -> QWidget:
         page = QWidget()
         lay = QVBoxLayout(page)
+        lay.setSpacing(6)
 
         # Formel 1: Dividendenrendite
         g1 = QGroupBox("Dividendenrendite (%)")
@@ -156,7 +200,9 @@ class CalculatorWindow(QDialog):
         self.f_price.setValue(100.0)
         self.res_yld = QLabel("4.80 %")
         btn_use_yld = QPushButton("In Rechner übernehmen")
-        btn_use_yld.clicked.connect(lambda: self._send_to_calc(self._current_yield()))
+        btn_use_yld.clicked.connect(
+            lambda: self._send_to_calc(self._current_yield(), "Dividendenrendite")
+        )
         f1.addRow("Dividende / Jahr:", self.f_div_yr)
         f1.addRow("Kurs / Einstand:", self.f_price)
         f1.addRow("Rendite:", self.res_yld)
@@ -179,7 +225,9 @@ class CalculatorWindow(QDialog):
         self.f_tax.setValue(26.375)
         self.res_net = QLabel("67.74 EUR")
         btn_use_net = QPushButton("In Rechner übernehmen")
-        btn_use_net.clicked.connect(lambda: self._send_to_calc(self._current_net()["net_eur"]))
+        btn_use_net.clicked.connect(
+            lambda: self._send_to_calc(self._current_net()["net_eur"], "Netto-Dividende")
+        )
         f2.addRow("Brutto:", self.f_gross)
         f2.addRow("FX -> EUR:", self.f_fx)
         f2.addRow("Steuer (%):", self.f_tax)
@@ -204,7 +252,9 @@ class CalculatorWindow(QDialog):
         self.f_years.setValue(10)
         self.res_sav = QLabel("0.00 EUR")
         btn_use_sav = QPushButton("In Rechner übernehmen")
-        btn_use_sav.clicked.connect(lambda: self._send_to_calc(self._current_sav()["final_value"]))
+        btn_use_sav.clicked.connect(
+            lambda: self._send_to_calc(self._current_sav()["final_value"], "Sparplan-Endwert")
+        )
         f3.addRow("Startkapital:", self.f_start)
         f3.addRow("Sparrate / Monat:", self.f_monthly)
         f3.addRow("Zins / Rendite (%):", self.f_rate)
@@ -230,7 +280,9 @@ class CalculatorWindow(QDialog):
         self.f_p2.setValue(44.0)
         self.res_avg = QLabel("48.00 EUR")
         btn_use_avg = QPushButton("In Rechner übernehmen")
-        btn_use_avg.clicked.connect(lambda: self._send_to_calc(self._current_avg()["avg_price"]))
+        btn_use_avg.clicked.connect(
+            lambda: self._send_to_calc(self._current_avg()["avg_price"], "Nachkauf Ø-Kurs")
+        )
         f4.addRow("Alt-Stück:", self.f_s1)
         f4.addRow("Alt-Kurs:", self.f_p1)
         f4.addRow("Neu-Stück:", self.f_s2)
@@ -283,9 +335,27 @@ class CalculatorWindow(QDialog):
         avg = self._current_avg()
         self.res_avg.setText(f"<b>{avg['avg_price']:.2f} EUR</b> ({avg['total_shares']:.3f} Stk.)")
 
-    def _send_to_calc(self, value: float):
-        self.display.setText(f"{value:.4f}".rstrip("0").rstrip("."))
-        self.status_lbl.setText("Wert aus Formeln übernommen")
+    def _push_history(self, label: str, result_str: str):
+        self.history_list.addItem(f"{label} = {result_str}")
+        self.history_list.scrollToBottom()
+
+    def _clear_history(self):
+        self.history_list.clear()
+        self.status_lbl.setText("Verlauf geleert")
+
+    def _use_history_item(self, item):
+        txt = item.text()
+        if "=" in txt:
+            val_part = txt.split("=", 1)[1].strip()
+            self.display.setText(val_part)
+            self.status_lbl.setText("Wert aus Verlauf übernommen")
+
+    def _send_to_calc(self, value: float, source_label: str = "Formel"):
+        formatted = _fmt_num(value)
+        self.display.setText(formatted)
+        self._push_history(source_label, formatted)
+        self.status_lbl.setText(f"{source_label} übernommen")
+        self.tabs.setCurrentIndex(0)
 
     def _clear_display(self):
         self.display.setText("0")
@@ -303,19 +373,34 @@ class CalculatorWindow(QDialog):
             self.display.setText(cur + token)
 
     def _calc_equals(self):
+        raw = self.display.text().strip()
         try:
-            val = _eval_math_expr(self.display.text())
-            self.display.setText(f"{val:.4f}".rstrip("0").rstrip("."))
+            val = _eval_math_expr(raw)
+            formatted = _fmt_num(val)
+            self.display.setText(formatted)
+            self._push_history(raw, formatted)
             self.status_lbl.setText("Berechnet")
         except Exception:
             self.status_lbl.setText("Ausdruck konnte nicht berechnet werden")
 
     def _apply_pct_factor(self, factor: float):
+        raw = self.display.text().strip()
         try:
-            val = _eval_math_expr(self.display.text()) * factor
-            self.display.setText(f"{val:.4f}".rstrip("0").rstrip("."))
+            val = _eval_math_expr(raw) * factor
+            formatted = _fmt_num(val)
+            self.display.setText(formatted)
+            self._push_history(f"({raw}) * {factor:.5g}", formatted)
+            self.status_lbl.setText("Angepasst")
         except Exception:
             self.status_lbl.setText("Ungültiger Wert")
 
     def _apply_tax_deduction(self):
-        self._apply_pct_factor(1.0 - 0.26375)
+        raw = self.display.text().strip()
+        try:
+            val = _eval_math_expr(raw) * (1.0 - 0.26375)
+            formatted = _fmt_num(val)
+            self.display.setText(formatted)
+            self._push_history(f"({raw}) - 26,375% Steuer", formatted)
+            self.status_lbl.setText("Steuer abgezogen")
+        except Exception:
+            self.status_lbl.setText("Ungültiger Wert")
