@@ -74,6 +74,16 @@ class Database:
                url TEXT NOT NULL,
                sort_order INTEGER DEFAULT 0
             );
+
+            CREATE TABLE IF NOT EXISTS depots (
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               name TEXT UNIQUE NOT NULL,
+               broker TEXT NOT NULL,
+               depot_type TEXT DEFAULT 'Analyse / Beobachtung',
+               currency TEXT DEFAULT 'EUR',
+               note TEXT DEFAULT '',
+               sort_order INTEGER DEFAULT 0
+            );
             """
         )
         self.conn.commit()
@@ -104,6 +114,17 @@ class Database:
             cur.executemany(
                 "INSERT INTO brokers (name, fee_eur, country, sort_order) VALUES (?, ?, ?, ?)",
                 brokers,
+            )
+
+        if cur.execute("SELECT COUNT(*) FROM depots").fetchone()[0] == 0:
+            depots_seed = [
+                ("Donovia Depot", "Donovia Broker", "Analyse / Beobachtung", "EUR", "Zum Beobachten & Analysieren vor dem echten Kauf", 1),
+                ("Scalable Depot", "Scalable Capital", "Echt-Depot", "EUR", "Haupt-Sparplan & Dividenden", 2),
+                ("ING Depot", "ING", "Echt-Depot", "EUR", "Langfrist-Positionen", 3),
+            ]
+            cur.executemany(
+                "INSERT INTO depots (name, broker, depot_type, currency, note, sort_order) VALUES (?, ?, ?, ?, ?, ?)",
+                depots_seed,
             )
 
         if cur.execute("SELECT COUNT(*) FROM news_sources").fetchone()[0] == 0:
@@ -277,6 +298,8 @@ class Database:
         self.conn.commit()
 
     def swap_order(self, table: str, id_a: int, id_b: int):
+        if table not in ("assets", "dividends", "brokers", "depots", "news_sources"):
+            return
         if table not in ("assets", "dividends", "brokers", "news_sources"):
             return
         if table not in ("assets", "dividends", "brokers"):
@@ -400,4 +423,66 @@ class Database:
 
     def delete_news_source(self, source_id: int):
         self.conn.execute("DELETE FROM news_sources WHERE id = ?", (source_id,))
+        self.conn.commit()
+
+    def get_depots(self):
+        return self.conn.execute(
+            "SELECT * FROM depots ORDER BY sort_order ASC, id ASC"
+        ).fetchall()
+
+    def add_depot(
+        self,
+        name: str,
+        broker: str,
+        depot_type: str = "Analyse / Beobachtung",
+        currency: str = "EUR",
+        note: str = "",
+    ):
+        max_ord = self.conn.execute(
+            "SELECT COALESCE(MAX(sort_order), 0) FROM depots"
+        ).fetchone()[0]
+        self.conn.execute(
+            """
+            INSERT OR IGNORE INTO depots (name, broker, depot_type, currency, note, sort_order)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                name.strip(),
+                broker.strip(),
+                depot_type.strip(),
+                currency.strip(),
+                note.strip(),
+                max_ord + 1,
+            ),
+        )
+        self.conn.commit()
+
+    def update_depot(
+        self,
+        depot_id: int,
+        name: str,
+        broker: str,
+        depot_type: str = "Analyse / Beobachtung",
+        currency: str = "EUR",
+        note: str = "",
+    ):
+        self.conn.execute(
+            """
+            UPDATE depots
+            SET name = ?, broker = ?, depot_type = ?, currency = ?, note = ?
+            WHERE id = ?
+            """,
+            (
+                name.strip(),
+                broker.strip(),
+                depot_type.strip(),
+                currency.strip(),
+                note.strip(),
+                int(depot_id),
+            ),
+        )
+        self.conn.commit()
+
+    def delete_depot(self, depot_id: int):
+        self.conn.execute("DELETE FROM depots WHERE id = ?", (int(depot_id),))
         self.conn.commit()

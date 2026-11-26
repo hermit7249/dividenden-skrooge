@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QDoubleSpinBox,
     QFormLayout,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -27,8 +28,16 @@ class PortfolioView(QWidget):
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
+
+        top_row = QHBoxLayout()
         self.summary_label = QLabel()
-        layout.addWidget(self.summary_label)
+        self.depot_filter = QComboBox()
+        self.depot_filter.currentTextChanged.connect(self.refresh)
+
+        top_row.addWidget(self.summary_label, stretch=1)
+        top_row.addWidget(QLabel("Depot / Broker:"))
+        top_row.addWidget(self.depot_filter)
+        layout.addLayout(top_row)
 
         self.table = create_managed_table(
             [
@@ -46,6 +55,7 @@ class PortfolioView(QWidget):
                 "Ausschüttung",
                 "TER %",
                 "Broker",
+                "Depot",
                 "Nächster Zahltag",
             ]
         )
@@ -70,12 +80,38 @@ class PortfolioView(QWidget):
             return None, -1
         return int(self.table.item(row, 0).text()), row
 
+    def _reload_depot_filter(self):
+        cur = self.depot_filter.currentText()
+        options = ["Alle Depots"]
+        if hasattr(self.db, "get_depots"):
+            for d in self.db.get_depots():
+                options.append(f"{d['name']} ({d['broker']})")
+        self.depot_filter.blockSignals(True)
+        self.depot_filter.clear()
+        self.depot_filter.addItems(options)
+        if cur in options:
+            self.depot_filter.setCurrentText(cur)
+        self.depot_filter.blockSignals(False)
+
     def refresh(self):
+        self._reload_depot_filter()
+        selected_filter = self.depot_filter.currentText()
+
         rows = self.db.get_assets(only_portfolio=True)
         self.table.setRowCount(0)
         total_eur = 0.0
+        shown_count = 0
 
         for r in rows:
+            keys = r.keys() if hasattr(r, "keys") else []
+            depot_name = r["depot_name"] if "depot_name" in keys and r["depot_name"] else f"{r['broker']} Depot"
+            label_pair = f"{depot_name} ({r['broker']})"
+
+            if selected_filter and selected_filter != "Alle Depots":
+                if selected_filter != label_pair and selected_filter != depot_name and selected_filter != r["broker"]:
+                    continue
+
+            shown_count += 1
             shares = float(r["shares"] or 0.0)
             price = float(r["price"] or 0.0)
             avg_buy = float(r["avg_buy_price"] or price)
@@ -100,13 +136,14 @@ class PortfolioView(QWidget):
                 r["frequency"],
                 f"{float(r['ter_pct']):.2f}%",
                 r["broker"],
+                depot_name,
                 r["next_pay_date"],
             ]
             for c, v in enumerate(vals):
                 self.table.setItem(idx, c, QTableWidgetItem(str(v)))
 
         self.summary_label.setText(
-            f"<b>Geparkte Positionen im Portfolio:</b> {len(rows)}   |   "
+            f"<b>Positionen ({selected_filter or 'Alle Depots'}):</b> {shown_count}   |   "
             f"<b>Depotwert (ca.):</b> {total_eur:,.2f} EUR"
         )
 
@@ -149,7 +186,18 @@ class PortfolioView(QWidget):
         broker_in = QComboBox()
         for b in self.db.get_brokers():
             broker_in.addItem(b["name"])
+        if not any(b["name"] == "Donovia Broker" for b in self.db.get_brokers()):
+            broker_in.addItem("Donovia Broker")
         broker_in.setCurrentText(row["broker"])
+
+        depot_in = QComboBox()
+        depot_names = ["Donovia Depot", "Scalable Depot", "ING Depot"]
+        if hasattr(self.db, "get_depots"):
+            depot_names = [d["name"] for d in self.db.get_depots()] or depot_names
+        depot_in.addItems(depot_names)
+        row_keys = row.keys() if hasattr(row, "keys") else []
+        if "depot_name" in row_keys and row["depot_name"]:
+            depot_in.setCurrentText(row["depot_name"])
 
         desc_in = QLineEdit(row["description"] or "")
 
@@ -159,6 +207,7 @@ class PortfolioView(QWidget):
         form.addRow("Rendite %:", yield_in)
         form.addRow("Rhythmus:", freq_in)
         form.addRow("Broker:", broker_in)
+        form.addRow("Depot (Skrooge):", depot_in)
         form.addRow("Info / Notiz:", desc_in)
 
         btns = QDialogButtonBox(
@@ -178,6 +227,7 @@ class PortfolioView(QWidget):
                     "yield_pct": float(yield_in.value()),
                     "frequency": freq_in.currentText(),
                     "broker": broker_in.currentText(),
+                    "depot_name": depot_in.currentText(),
                     "description": desc_in.text().strip(),
                     "in_portfolio": 1,
                 }

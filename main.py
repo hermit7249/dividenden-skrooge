@@ -1,7 +1,7 @@
 import os
 import sys
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QIcon
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QAction, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QDockWidget,
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from core.data_feeds import fetch_quote_from_source
 from core.theme import detect_theme_info
 from db.database import Database
 from ui.views.analytics_view import AnalyticsView
@@ -24,7 +25,53 @@ from ui.views.finder_view import FinderView
 from ui.views.news_view import NewsView
 from ui.views.portfolio_view import PortfolioView
 from ui.views.settings_view import SettingsView
+from ui.widgets.calc_dialog import CalculatorWindow
 from ui.widgets.sidebar_info_dock import SidebarInfoDock
+
+
+def _sync_portfolio_quotes_now(db, on_done=None) -> int:
+    settings = db.get_settings() if hasattr(db, "get_settings") else {}
+    source = str(settings.get("data_source") or "Yahoo Finance").strip()
+    eodhd_key = str(settings.get("eodhd_api_key") or "").strip()
+
+    if source == "Manuell / CSV":
+        return 0
+    if source == "eodhd.com" and not eodhd_key:
+        return 0
+
+    updated = 0
+    for row in db.get_assets(only_portfolio=True):
+        quote_res = fetch_quote_from_source(source, row["ticker"], eodhd_key=eodhd_key)
+        if quote_res and float(quote_res.get("price") or 0.0) > 0:
+            data = dict(row)
+            data["price"] = float(quote_res["price"])
+            db.update_asset(int(row["id"]), data)
+            updated += 1
+
+    if updated > 0 and callable(on_done):
+        on_done()
+    return updated
+
+
+def _setup_auto_sync(app, db, on_done=None) -> QTimer | None:
+    settings = db.get_settings() if hasattr(db, "get_settings") else {}
+    mode = str(settings.get("auto_sync") or "Manuell").strip()
+
+    def _run_sync():
+        _sync_portfolio_quotes_now(db, on_done=on_done)
+
+    timer: QTimer | None = None
+
+    if mode == "Beim Start":
+        QTimer.singleShot(800, _run_sync)
+    elif mode == "Alle 6 Stunden":
+        QTimer.singleShot(800, _run_sync)
+        timer = QTimer(app)
+        timer.setInterval(6 * 60 * 60 * 1000)  # 6 Stunden in Millisekunden
+        timer.timeout.connect(_run_sync)
+        timer.start()
+
+    return timer
 
 
 def _configure_kde_environment():
@@ -42,15 +89,40 @@ class DividendSkroogeWindow(QMainWindow):
         super().__init__()
         self.db = db
         self.theme_info = theme_info
+        self._calc_window: CalculatorWindow | None = None
         self.setWindowTitle("Dividendenmanager (Skrooge-Stil / Fedora KDE + Kvantum)")
         self.resize(1380, 880)
 
         self._setup_menubar()
         self._setup_toolbar()
+        self._build_top_toolbar()
         self._setup_nav_dock()
         self._setup_sidebar_info_dock()
         self._setup_central_tabs()
         self._setup_statusbar()
+
+    def _create_calc_action(self) -> QAction:
+        action = QAction(QIcon.fromTheme("accessories-calculator"), "Rechner && Formeln", self)
+        action.setShortcut(QKeySequence("Ctrl+K"))
+        action.setToolTip("Wirtschafts-Rechner & Formeln öffnen (Strg+K)")
+        action.triggered.connect(self._open_calculator)
+        return action
+
+    def _build_top_toolbar(self):
+        toolbar = QToolBar("Werkzeuge", self)
+        toolbar.setMovable(False)
+        self.addToolBar(toolbar)
+
+        if not hasattr(self, "calc_action"):
+            self.calc_action = self._create_calc_action()
+        toolbar.addAction(self.calc_action)
+
+    def _open_calculator(self):
+        if self._calc_window is None:
+            self._calc_window = CalculatorWindow(self)
+        self._calc_window.show()
+        self._calc_window.raise_()
+        self._calc_window.activateWindow()
 
     def _setup_menubar(self):
         mb = self.menuBar()
@@ -78,6 +150,11 @@ class DividendSkroogeWindow(QMainWindow):
             act = QAction(t, self)
             act.triggered.connect(lambda _=False, i=idx: self.open_or_focus_tab(i))
             m_view.addAction(act)
+
+        m_tools = mb.addMenu("&Werkzeuge")
+        if not hasattr(self, "calc_action"):
+            self.calc_action = self._create_calc_action()
+        m_tools.addAction(self.calc_action)
 
     def _setup_toolbar(self):
         tb = QToolBar("Hauptwerkzeugleiste")
@@ -258,7 +335,13 @@ def main():
     db = Database()
     win = DividendSkroogeWindow(db, theme_info)
     win.show()
-    sys.exit(app.exec())
+
+    auto_sync_timer = _setup_auto_sync(app, db, on_done=win.refresh_all)
+
+    exit_code = app.exec()
+    if auto_sync_timer is not None:
+        auto_sync_timer.stop()
+    sys.exit(exit_code)
 
 
 if __name__ == "__main__":

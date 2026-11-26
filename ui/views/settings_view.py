@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from core.broker_sync import run_broker_online_sync
+from core.data_feeds import SUPPORTED_SOURCES, fetch_quote_from_source
 from ui.widgets.table_manager import TableManagerBar, create_managed_table
 
 
@@ -35,6 +37,7 @@ class SettingsView(QWidget):
         super().__init__(parent)
         self.db = db
         self.theme_info = theme_info
+        self._cards: list[QWidget] = []
         self._build_ui()
         self.load_values()
 
@@ -47,17 +50,19 @@ class SettingsView(QWidget):
         self.cat_list.addItems(
             [
                 "Design & Kvantum",
-                "Datenfluss (Yahoo Finance)",
+                "Datenfluss & Quellen",
                 "Währungen & Steuern",
                 "Broker-Verwaltung",
+                "Depots (Skrooge)",
+                "Broker abrufen / Online",
                 "Import / Export & Skrooge",
             ]
         )
-        self.cat_list.setCurrentRow(0)
+        self.cat_list.currentRowChanged.connect(self._scroll_to_card)
         splitter.addWidget(self.cat_list)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
         cards_container = QWidget()
         cards_lay = QVBoxLayout(cards_container)
 
@@ -77,11 +82,20 @@ class SettingsView(QWidget):
 
         c2, f2 = _card("Karte: Datenfluss & Marktquellen")
         self.source_combo = QComboBox()
-        self.source_combo.addItems(["Yahoo Finance", "Manuell / CSV"])
+        self.source_combo.addItems(SUPPORTED_SOURCES)
         self.sync_combo = QComboBox()
         self.sync_combo.addItems(["Manuell", "Beim Start", "Alle 6 Stunden"])
+        self.eodhd_key_in = QLineEdit()
+        self.eodhd_key_in.setEchoMode(QLineEdit.EchoMode.Password)
+        self.eodhd_key_in.setPlaceholderText("EODHD API Token (optional für eodhd.com)")
+
+        btn_fetch_now = QPushButton("Portfolio-Kurse jetzt abrufen")
+        btn_fetch_now.clicked.connect(self._sync_portfolio_quotes)
+
         f2.addRow("Haupt-Datenquelle:", self.source_combo)
         f2.addRow("Aktualisierung:", self.sync_combo)
+        f2.addRow("EODHD API-Key:", self.eodhd_key_in)
+        f2.addRow("Live-Abruf:", btn_fetch_now)
         cards_lay.addWidget(c2)
 
         c3, f3 = _card("Karte: Währungen & Steuern")
@@ -131,6 +145,64 @@ class SettingsView(QWidget):
         c4_lay.addLayout(b_add_row)
         cards_lay.addWidget(c4_box)
 
+        c_depot_box = QGroupBox("Karte: Depots verwalten (Skrooge-Stil)")
+        c_depot_lay = QVBoxLayout(c_depot_box)
+        self.depot_table = create_managed_table(
+            ["ID", "Depot", "Broker", "Typ", "Währung", "Notiz"]
+        )
+        c_depot_lay.addWidget(self.depot_table)
+
+        d_form_row = QHBoxLayout()
+        self.d_name_in = QLineEdit()
+        self.d_name_in.setPlaceholderText("Depot-Name (z.B. Donovia Depot)")
+        self.d_broker_in = QLineEdit()
+        self.d_broker_in.setPlaceholderText("Broker (z.B. Donovia Broker)")
+        self.d_type_in = QComboBox()
+        self.d_type_in.addItems(["Analyse / Beobachtung", "Echt-Depot"])
+        self.d_curr_in = QComboBox()
+        self.d_curr_in.addItems(["EUR", "USD", "CHF"])
+        self.d_note_in = QLineEdit()
+        self.d_note_in.setPlaceholderText("Notiz / Zweck")
+        btn_d_add = QPushButton("Depot speichern")
+        btn_d_add.clicked.connect(self._save_depot)
+        btn_d_del = QPushButton("Depot löschen")
+        btn_d_del.clicked.connect(self._delete_depot)
+
+        for w in (
+            self.d_name_in,
+            self.d_broker_in,
+            self.d_type_in,
+            self.d_curr_in,
+            self.d_note_in,
+            btn_d_add,
+            btn_d_del,
+        ):
+            d_form_row.addWidget(w)
+        c_depot_lay.addLayout(d_form_row)
+        cards_lay.addWidget(c_depot_box)
+
+        c_online, f_online = _card("Karte: Broker abrufen / Online")
+        self.online_depot_combo = QComboBox()
+        self.online_csv_in = QLineEdit()
+        self.online_csv_in.setPlaceholderText("Optional: Broker-Auszug / CSV-Datei wählen...")
+        btn_online_file = QPushButton("Datei...")
+        btn_online_file.clicked.connect(self._pick_online_csv)
+        oh_file = QHBoxLayout()
+        oh_file.addWidget(self.online_csv_in)
+        oh_file.addWidget(btn_online_file)
+
+        btn_online_run = QPushButton("Broker abrufen / Online")
+        btn_online_run.clicked.connect(self._run_broker_online)
+
+        self.online_status_lbl = QLabel("Bereit für Broker-Abruf, Auszugsimport oder Analyse-Depots.")
+        self.online_status_lbl.setWordWrap(True)
+
+        f_online.addRow("Ziel-Depot:", self.online_depot_combo)
+        f_online.addRow("Broker-Auszug:", oh_file)
+        f_online.addRow("Aktion:", btn_online_run)
+        f_online.addRow("Status:", self.online_status_lbl)
+        cards_lay.addWidget(c_online)
+
         c5, f5 = _card("Karte: Import, Export & Skrooge-Brücke")
         self.dir_edit = QLineEdit()
         btn_dir = QPushButton("Ordner...")
@@ -152,8 +224,11 @@ class SettingsView(QWidget):
         f5.addRow("Aktionen:", io_btns)
         cards_lay.addWidget(c5)
 
-        scroll.setWidget(cards_container)
-        splitter.addWidget(scroll)
+        self._cards = [c1, c2, c3, c4_box, c_depot_box, c_online, c5]
+        self.cat_list.setCurrentRow(0)
+
+        self.scroll.setWidget(cards_container)
+        splitter.addWidget(self.scroll)
         splitter.setSizes([220, 1020])
 
         save_btn = QPushButton("Einstellungen speichern")
@@ -161,6 +236,106 @@ class SettingsView(QWidget):
         outer.addWidget(save_btn, alignment=Qt.AlignmentFlag.AlignRight)
 
         self._refresh_brokers()
+        self._refresh_depots()
+
+    def _refresh_depots(self):
+        self.depot_table.setRowCount(0)
+        self.online_depot_combo.clear()
+        if not hasattr(self.db, "get_depots"):
+            return
+        for d in self.db.get_depots():
+            r = self.depot_table.rowCount()
+            self.depot_table.insertRow(r)
+            vals = [d["id"], d["name"], d["broker"], d["depot_type"], d["currency"], d["note"]]
+            for c, v in enumerate(vals):
+                self.depot_table.setItem(r, c, QTableWidgetItem(str(v)))
+            self.online_depot_combo.addItem(f"{d['name']} | {d['broker']} | {d['depot_type']}")
+
+    def _save_depot(self):
+        name = self.d_name_in.text().strip()
+        broker = self.d_broker_in.text().strip() or "Donovia Broker"
+        if not name or not hasattr(self.db, "add_depot"):
+            return
+        self.db.add_depot(
+            name=name,
+            broker=broker,
+            depot_type=self.d_type_in.currentText(),
+            currency=self.d_curr_in.currentText(),
+            note=self.d_note_in.text().strip(),
+        )
+        self.d_name_in.clear()
+        self.d_broker_in.clear()
+        self.d_note_in.clear()
+        self._refresh_depots()
+        self.data_changed.emit()
+
+    def _delete_depot(self):
+        row = self.depot_table.currentRow()
+        if row < 0 or not hasattr(self.db, "delete_depot"):
+            return
+        depot_id = int(self.depot_table.item(row, 0).text())
+        self.db.delete_depot(depot_id)
+        self._refresh_depots()
+        self.data_changed.emit()
+
+    def _pick_online_csv(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Broker-Auszug wählen", self.dir_edit.text(), "CSV / Text (*.csv *.txt)"
+        )
+        if path:
+            self.online_csv_in.setText(path)
+
+    def _run_broker_online(self):
+        raw = self.online_depot_combo.currentText()
+        parts = [p.strip() for p in raw.split("|")]
+        depot_name = parts[0] if len(parts) > 0 and parts[0] else "Donovia Depot"
+        broker_name = parts[1] if len(parts) > 1 and parts[1] else "Donovia Broker"
+        depot_type = parts[2] if len(parts) > 2 and parts[2] else "Analyse / Beobachtung"
+
+        res = run_broker_online_sync(
+            broker_name=broker_name,
+            depot_name=depot_name,
+            depot_type=depot_type,
+            csv_path=self.online_csv_in.text().strip(),
+            db=self.db,
+        )
+        self.online_status_lbl.setText(f"<b>[{res.status}]</b> {res.message}")
+        if res.imported_count > 0:
+            self.data_changed.emit()
+
+    def _scroll_to_card(self, index: int):
+        if 0 <= index < len(self._cards):
+            self.scroll.ensureWidgetVisible(self._cards[index], 24, 24)
+
+    def _sync_portfolio_quotes(self):
+        src = self.source_combo.currentText()
+        key = self.eodhd_key_in.text().strip()
+        if src == "Manuell / CSV":
+            QMessageBox.information(self, "Datenfluss", "Quelle ist auf 'Manuell / CSV' gestellt.")
+            return
+        if src == "eodhd.com" and not key:
+            QMessageBox.warning(
+                self,
+                "EODHD API-Key fehlt",
+                "Bitte zuerst einen EODHD API-Key eingeben oder auf 'Yahoo Finance' wechseln.",
+            )
+            return
+
+        updated = 0
+        for row in self.db.get_assets(only_portfolio=True):
+            res = fetch_quote_from_source(src, row["ticker"], eodhd_key=key)
+            if res and float(res.get("price", 0.0)) > 0:
+                data = dict(row)
+                data["price"] = float(res["price"])
+                self.db.update_asset(int(row["id"]), data)
+                updated += 1
+
+        self.data_changed.emit()
+        QMessageBox.information(
+            self,
+            "Datenfluss abgeschlossen",
+            f"Quelle: {src}\nAktualisierte Positionen: {updated}",
+        )
 
     def _refresh_brokers(self):
         self.broker_table.setRowCount(0)
@@ -270,6 +445,7 @@ class SettingsView(QWidget):
         s = self.db.get_settings()
         self.source_combo.setCurrentText(s.get("data_source", "Yahoo Finance"))
         self.sync_combo.setCurrentText(s.get("auto_sync", "Manuell"))
+        self.eodhd_key_in.setText(s.get("eodhd_api_key", ""))
         self.base_curr.setCurrentText(s.get("base_currency", "EUR"))
         self.abg_spin.setValue(float(s.get("abgeltungssteuer_pct", "25.0")))
         self.soli_spin.setValue(float(s.get("soli_pct", "5.5")))
@@ -281,6 +457,7 @@ class SettingsView(QWidget):
             {
                 "data_source": self.source_combo.currentText(),
                 "auto_sync": self.sync_combo.currentText(),
+                "eodhd_api_key": self.eodhd_key_in.text().strip(),
                 "base_currency": self.base_curr.currentText(),
                 "abgeltungssteuer_pct": self.abg_spin.value(),
                 "soli_pct": self.soli_spin.value(),

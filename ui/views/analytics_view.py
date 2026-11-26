@@ -1,16 +1,15 @@
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
-    QDoubleSpinBox,
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
-from core.finance import project_horizons, to_eur
-from ui.widgets.chart_widget import ThemeChartWidget
+from core.finance import analyze_portfolio_vs_broker
 from ui.widgets.table_manager import create_managed_table
 
 
@@ -24,101 +23,159 @@ class AnalyticsView(QWidget):
     def _build_ui(self):
         layout = QVBoxLayout(self)
 
-        ctrl = QGroupBox("Zukunfts- & Vermögensanalyse (1 Monat, 1 Jahr, 5 Jahre, 10 Jahre, 20 Jahre)")
-        cl = QHBoxLayout(ctrl)
+        filter_row = QHBoxLayout()
+        filter_row.addWidget(QLabel("<b>Analyse-Ansicht:</b>"))
 
         self.scope_combo = QComboBox()
-        self.scope_combo.currentTextChanged.connect(self.refresh)
+        self.scope_combo.addItem("Gesamtes Portfolio")
+        self.scope_combo.currentTextChanged.connect(self._render_comparison)
 
-        self.div_growth = QDoubleSpinBox(); self.div_growth.setRange(0.0, 30.0); self.div_growth.setValue(5.0); self.div_growth.setPrefix("Div.-Wachstum: "); self.div_growth.setSuffix(" %")
-        self.px_growth = QDoubleSpinBox(); self.px_growth.setRange(0.0, 30.0); self.px_growth.setValue(4.0); self.px_growth.setPrefix("Kurs-Wachstum: "); self.px_growth.setSuffix(" %")
-        self.monthly_add = QDoubleSpinBox(); self.monthly_add.setRange(0.0, 50000.0); self.monthly_add.setValue(100.0); self.monthly_add.setPrefix("Sparrate/M: "); self.monthly_add.setSuffix(" EUR")
-        self.reinvest_cb = QCheckBox("Dividenden reinvestieren")
-        self.reinvest_cb.setChecked(True)
+        self.depot_combo = QComboBox()
+        self.depot_combo.addItem("Alle Depots")
+        self.depot_combo.currentTextChanged.connect(self.refresh)
 
-        for w in (self.div_growth, self.px_growth, self.monthly_add, self.reinvest_cb):
-            if isinstance(w, QDoubleSpinBox):
-                w.valueChanged.connect(self.refresh)
-            else:
-                w.stateChanged.connect(self.refresh)
+        filter_row.addWidget(QLabel("Position / Bereich:"))
+        filter_row.addWidget(self.scope_combo)
+        filter_row.addWidget(QLabel("Depot / Broker:"))
+        filter_row.addWidget(self.depot_combo)
+        filter_row.addStretch()
+        layout.addLayout(filter_row)
 
-        cl.addWidget(QLabel("Analyse für:"))
-        cl.addWidget(self.scope_combo)
-        for w in (self.div_growth, self.px_growth, self.monthly_add, self.reinvest_cb):
-            cl.addWidget(w)
-        layout.addWidget(ctrl)
+        self.kpi_label = QLabel()
+        self.kpi_label.setTextFormat(Qt.TextFormat.RichText)
+        layout.addWidget(self.kpi_label)
 
-        self.proj_table = create_managed_table(
-            ["Zeitraum", "Dividende (Zeitraum EUR)", "Kumulierte Dividenden (EUR)", "Geschätztes Vermögen (EUR)"]
+        comp_box = QGroupBox("Dividenden-Vergleich: Prognose (Wertpapier) vs. Gebucht (Broker)")
+        comp_lay = QVBoxLayout(comp_box)
+
+        self.comp_table = create_managed_table(
+            [
+                "Ticker",
+                "Name",
+                "Broker",
+                "Prognose / Jahr (EUR)",
+                "Gebucht Netto (EUR)",
+                "Buchungen",
+                "Differenz (EUR)",
+            ]
         )
-        layout.addWidget(self.proj_table, stretch=1)
+        comp_lay.addWidget(self.comp_table)
+        layout.addWidget(comp_box, stretch=1)
 
-        charts_row = QHBoxLayout()
-        self.wealth_chart = ThemeChartWidget(self)
-        self.sector_chart = ThemeChartWidget(self)
-        charts_row.addWidget(self.wealth_chart)
-        charts_row.addWidget(self.sector_chart)
-        layout.addLayout(charts_row, stretch=2)
+        month_box = QGroupBox("Prognostizierte Monatsverteilung (EUR, auf Basis Portfolio-Positionen)")
+        month_lay = QVBoxLayout(month_box)
+        self.month_table = QTableWidget(1, 12)
+        self.month_table.setHorizontalHeaderLabels(
+            ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"]
+        )
+        self.month_table.setMaximumHeight(68)
+        month_lay.addWidget(self.month_table)
+        layout.addWidget(month_box)
+
+        self._last_analysis: dict | None = None
+
+    def _reload_depot_combo(self):
+        cur = self.depot_combo.currentText()
+        items = ["Alle Depots"]
+        if hasattr(self.db, "get_depots"):
+            for d in self.db.get_depots():
+                items.append(f"{d['name']} ({d['broker']})")
+        self.depot_combo.blockSignals(True)
+        self.depot_combo.clear()
+        self.depot_combo.addItems(items)
+        if cur in items:
+            self.depot_combo.setCurrentText(cur)
+        self.depot_combo.blockSignals(False)
+
+    def _matches_depot_filter(self, row, selected_filter: str) -> bool:
+        if not selected_filter or selected_filter == "Alle Depots":
+            return True
+        keys = row.keys() if hasattr(row, "keys") else []
+        broker = row["broker"] if "broker" in keys else ""
+        depot_name = row["depot_name"] if "depot_name" in keys and row["depot_name"] else f"{broker} Depot"
+        pair = f"{depot_name} ({broker})"
+        return selected_filter in (pair, depot_name, broker)
 
     def refresh(self):
-        current_scope = self.scope_combo.currentText()
-        assets = list(self.db.get_assets(only_portfolio=True))
+        self._reload_depot_combo()
+        depot_filter = self.depot_combo.currentText()
 
+        assets = [
+            a for a in self.db.get_assets(only_portfolio=True)
+            if self._matches_depot_filter(a, depot_filter)
+        ]
+        divs = [
+            d for d in self.db.get_dividends()
+            if self._matches_depot_filter(d, depot_filter)
+        ]
+
+        self._last_analysis = analyze_portfolio_vs_broker(assets, divs)
+
+        cur_scope = self.scope_combo.currentText()
+        tickers = ["Gesamtes Portfolio"] + [row["ticker"] for row in self._last_analysis["by_ticker"]]
         self.scope_combo.blockSignals(True)
         self.scope_combo.clear()
-        self.scope_combo.addItem("Gesamtes Portfolio")
-        for a in assets:
-            self.scope_combo.addItem(f"{a['ticker']} – {a['name']}")
-        if current_scope and self.scope_combo.findText(current_scope) >= 0:
-            self.scope_combo.setCurrentIndex(self.scope_combo.findText(current_scope))
+        self.scope_combo.addItems(tickers)
+        if cur_scope in tickers:
+            self.scope_combo.setCurrentText(cur_scope)
         self.scope_combo.blockSignals(False)
 
-        sel = self.scope_combo.currentText()
-        if sel and sel != "Gesamtes Portfolio":
-            ticker = sel.split("–")[0].strip()
-            selected_assets = [a for a in assets if a["ticker"] == ticker]
+        self._render_comparison()
+        self._render_monthly_forecast()
+
+    def _render_comparison(self):
+        if not self._last_analysis:
+            return
+        scope = self.scope_combo.currentText()
+        rows = self._last_analysis["by_ticker"]
+
+        if scope and scope != "Gesamtes Portfolio":
+            target = next((r for r in rows if r["ticker"] == scope), None)
+            if target:
+                forecast = float(target["forecast_annual_eur"])
+                booked = float(target["booked_net_eur"])
+                diff = float(target["diff_eur"])
+                self.kpi_label.setText(
+                    f"<b>Einzelanalyse ({target['ticker']} – {target['name']}):</b> "
+                    f"Prognose/Jahr: <b>{forecast:,.2f} EUR</b>  |  "
+                    f"Gebucht (Broker): <b>{booked:,.2f} EUR</b>  |  "
+                    f"Differenz: <b>{diff:+,.2f} EUR</b>"
+                )
         else:
-            selected_assets = assets
+            forecast = float(self._last_analysis["total_forecast_eur"])
+            booked = float(self._last_analysis["total_booked_eur"])
+            diff = float(self._last_analysis["diff_eur"])
+            self.kpi_label.setText(
+                f"<b>Gesamtes Portfolio:</b> "
+                f"Prognose/Jahr: <b>{forecast:,.2f} EUR</b>  |  "
+                f"Gebucht (Broker): <b>{booked:,.2f} EUR</b>  |  "
+                f"Differenz: <b>{diff:+,.2f} EUR</b>"
+            )
 
-        port_eur = sum(
-            to_eur(float(a["shares"]) * float(a["price"]), a["currency"]) for a in selected_assets
-        )
-        annual_div_eur = sum(
-            to_eur(float(a["shares"]) * float(a["price"]), a["currency"])
-            * (float(a["yield_pct"]) / 100.0)
-            for a in selected_assets
-        )
-
-        rows = project_horizons(
-            current_portfolio_eur=port_eur,
-            annual_dividend_eur=annual_div_eur,
-            div_growth_pct=float(self.div_growth.value()),
-            price_growth_pct=float(self.px_growth.value()),
-            monthly_add_eur=float(self.monthly_add.value()),
-            reinvest_dividends=self.reinvest_cb.isChecked(),
-        )
-
-        self.proj_table.setRowCount(0)
-        h_labels, w_vals = [], []
-        for item in rows:
-            r_idx = self.proj_table.rowCount()
-            self.proj_table.insertRow(r_idx)
+        self.comp_table.setRowCount(0)
+        for r in rows:
+            if scope and scope != "Gesamtes Portfolio" and r["ticker"] != scope:
+                continue
+            idx = self.comp_table.rowCount()
+            self.comp_table.insertRow(idx)
             vals = [
-                item["horizon"],
-                f"{item['period_div_eur']:,.2f} EUR",
-                f"{item['cum_div_eur']:,.2f} EUR",
-                f"{item['est_wealth_eur']:,.2f} EUR",
+                r["ticker"],
+                r["name"],
+                r["broker"],
+                f"{float(r['forecast_annual_eur']):,.2f}",
+                f"{float(r['booked_net_eur']):,.2f}",
+                int(r["booked_count"]),
+                f"{float(r['diff_eur']):+,.2f}",
             ]
             for c, v in enumerate(vals):
-                self.proj_table.setItem(r_idx, c, QTableWidgetItem(str(v)))
-            h_labels.append(item["horizon"])
-            w_vals.append(item["est_wealth_eur"])
+                self.comp_table.setItem(idx, c, QTableWidgetItem(str(v)))
 
-        self.wealth_chart.plot_bar("Geschätztes Vermögen im Zeitverlauf (EUR)", h_labels, w_vals, "EUR")
-
-        by_sec: dict[str, float] = {}
-        for a in assets:
-            by_sec[a["sector"]] = by_sec.get(a["sector"], 0.0) + to_eur(
-                float(a["shares"]) * float(a["price"]), a["currency"]
-            )
-        self.sector_chart.plot_pie("Portfolio nach Sektor (EUR)", list(by_sec.keys()), list(by_sec.values()))
+    def _render_monthly_forecast(self):
+        if not self._last_analysis:
+            return
+        m_map = self._last_analysis["monthly_forecast_eur"]
+        for m in range(1, 13):
+            val = float(m_map.get(m, 0.0))
+            item = QTableWidgetItem(f"{val:,.2f} €")
+            item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.month_table.setItem(0, m - 1, item)

@@ -1,9 +1,6 @@
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QComboBox,
-    QDialog,
-    QDialogButtonBox,
     QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
@@ -12,13 +9,11 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
-    QSplitter,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
-from core.finance import calc_dividend_net_eur, fx_rate
-from ui.widgets.chart_widget import ThemeChartWidget
+from core.finance import calc_asset_projected_annual_gross, to_eur
 from ui.widgets.table_manager import TableManagerBar, create_managed_table
 
 
@@ -34,96 +29,208 @@ class DividendsView(QWidget):
     def _build_ui(self):
         layout = QVBoxLayout(self)
 
-        main_splitter = QSplitter(Qt.Orientation.Horizontal)
-        layout.addWidget(main_splitter, stretch=1)
+        top_bar = QHBoxLayout()
+        self.summary_label = QLabel()
+        self.depot_filter = QComboBox()
+        self.depot_filter.currentTextChanged.connect(self.refresh)
 
-        left_widget = QWidget()
-        left_lay = QVBoxLayout(left_widget)
-        left_lay.setContentsMargins(0, 0, 0, 0)
+        top_bar.addWidget(self.summary_label, stretch=1)
+        top_bar.addWidget(QLabel("Depot / Broker:"))
+        top_bar.addWidget(self.depot_filter)
+        layout.addLayout(top_bar)
 
         self.table = create_managed_table(
             [
                 "ID",
                 "Ticker",
                 "Wertpapier",
-                "Turnus",
+                "Rhythmus",
+                "Ex-Tag",
+                "Zahltag",
+                "Status",
                 "Stück",
                 "Brutto",
                 "Währung",
                 "Steuern",
-                "Netto (EUR)",
-                "Status",
+                "Netto EUR",
                 "Broker",
+                "Depot",
             ]
         )
-        self.table.currentCellChanged.connect(lambda *_: self._update_detail_panel())
-        left_lay.addWidget(self.table, stretch=1)
+        layout.addWidget(self.table, stretch=1)
 
         self.mgr_bar = TableManagerBar(
-            self.table,
-            transfer_label="Status wechseln",
-            show_transfer=True,
-            parent=self,
+            self.table, show_transfer=False, parent=self
         )
-        self.mgr_bar.edit_requested.connect(self._edit_selected)
         self.mgr_bar.delete_requested.connect(self._delete_selected)
         self.mgr_bar.move_up_requested.connect(lambda: self._move_row(-1))
         self.mgr_bar.move_down_requested.connect(lambda: self._move_row(1))
-        self.mgr_bar.move_transfer_requested.connect(self._toggle_status)
-        left_lay.addWidget(self.mgr_bar)
-        main_splitter.addWidget(left_widget)
+        self.mgr_bar.edit_requested.connect(self._add_dividend)
+        layout.addWidget(self.mgr_bar)
 
-        right_widget = QWidget()
-        right_lay = QVBoxLayout(right_widget)
-        right_lay.setContentsMargins(0, 0, 0, 0)
+        add_box = QGroupBox("Dividendenbuchung hinzufügen (Prognose/Ist & Depot-Zuordnung)")
+        form = QFormLayout(add_box)
 
-        self.detail_box = QGroupBox("Firmen-/ETF-Detailansicht & Bester Vergleich")
-        dl = QVBoxLayout(self.detail_box)
-        self.detail_label = QLabel("Bitte eine Zeile auswählen.")
-        self.detail_label.setWordWrap(True)
-        self.compare_label = QLabel()
-        self.compare_label.setWordWrap(True)
-        dl.addWidget(self.detail_label)
-        dl.addWidget(self.compare_label)
-        right_lay.addWidget(self.detail_box)
+        r1 = QHBoxLayout()
+        self.ticker_in = QLineEdit()
+        self.ticker_in.setPlaceholderText("Ticker (z.B. O)")
+        self.name_in = QLineEdit()
+        self.name_in.setPlaceholderText("Wertpapiername")
+        self.freq_in = QComboBox()
+        self.freq_in.addItems(["Monatlich", "Quartalsweise", "Halbjährlich", "Jährlich"])
+        self.ex_in = QLineEdit("2026-12-01")
+        self.pay_in = QLineEdit("2026-12-15")
+        self.status_in = QComboBox()
+        self.status_in.addItems(["Erhalten", "Geplant"])
+        for w in (self.ticker_in, self.name_in, self.freq_in, self.ex_in, self.pay_in, self.status_in):
+            r1.addWidget(w)
+        form.addRow("Stammdaten:", r1)
 
-        chart_box = QGroupBox("Zukunftsplan Dividenden (Balken / Linie)")
-        cl = QVBoxLayout(chart_box)
-        mode_row = QHBoxLayout()
-        self.chart_mode = QComboBox()
-        self.chart_mode.addItems(["Balkendiagramm", "Liniendiagramm"])
-        self.chart_mode.currentTextChanged.connect(lambda _t: self._update_detail_panel())
-        mode_row.addWidget(QLabel("Darstellung:"))
-        mode_row.addWidget(self.chart_mode)
-        mode_row.addStretch()
-        cl.addLayout(mode_row)
+        r2 = QHBoxLayout()
+        self.shares_in = QDoubleSpinBox()
+        self.shares_in.setRange(0.001, 1_000_000)
+        self.shares_in.setValue(25.0)
+        self.shares_in.setPrefix("Stück: ")
 
-        self.plan_chart = ThemeChartWidget(self)
-        cl.addWidget(self.plan_chart)
-        right_lay.addWidget(chart_box, stretch=1)
+        self.gross_in = QDoubleSpinBox()
+        self.gross_in.setRange(0.01, 1_000_000)
+        self.gross_in.setValue(18.50)
+        self.gross_in.setPrefix("Brutto: ")
 
-        main_splitter.addWidget(right_widget)
-        main_splitter.setSizes([760, 520])
+        self.curr_in = QComboBox()
+        self.curr_in.addItems(["EUR", "USD", "CHF"])
 
-        entry_box = QGroupBox("Neue Dividende / Ausschüttung buchen")
-        row = QHBoxLayout(entry_box)
-        self.t_in = QLineEdit(); self.t_in.setPlaceholderText("Ticker (z.B. O)")
-        self.n_in = QLineEdit(); self.n_in.setPlaceholderText("Wertpapier / Firma")
-        self.freq_in = QComboBox(); self.freq_in.addItems(["Monatlich", "Quartalsweise", "Halbjährlich", "Jährlich"])
-        self.sh_in = QDoubleSpinBox(); self.sh_in.setRange(0.01, 1_000_000); self.sh_in.setValue(10.0); self.sh_in.setPrefix("Stück: ")
-        self.g_in = QDoubleSpinBox(); self.g_in.setRange(0.01, 1_000_000); self.g_in.setValue(25.0); self.g_in.setPrefix("Brutto: ")
-        self.c_in = QComboBox(); self.c_in.addItems(["EUR", "USD", "CHF", "GBP", "DKK"])
-        self.d_in = QLineEdit("2026-12-20")
-        self.s_in = QComboBox(); self.s_in.addItems(["Erhalten", "Geplant"])
-        self.b_in = QComboBox()
+        self.fx_in = QDoubleSpinBox()
+        self.fx_in.setRange(0.01, 100.0)
+        self.fx_in.setDecimals(4)
+        self.fx_in.setValue(0.92)
+        self.fx_in.setPrefix("FX->EUR: ")
+
+        self.tax_in = QDoubleSpinBox()
+        self.tax_in.setRange(0.0, 100_000)
+        self.tax_in.setValue(2.50)
+        self.tax_in.setPrefix("Steuern: ")
+
+        self.broker_in = QComboBox()
         for b in self.db.get_brokers():
-            self.b_in.addItem(b["name"])
-        btn_add = QPushButton("Buchen")
-        btn_add.clicked.connect(self._add_dividend)
+            self.broker_in.addItem(b["name"])
+        if "Donovia Broker" not in [self.broker_in.itemText(i) for i in range(self.broker_in.count())]:
+            self.broker_in.addItem("Donovia Broker")
 
-        for w in (self.t_in, self.n_in, self.freq_in, self.sh_in, self.g_in, self.c_in, self.d_in, self.s_in, self.b_in, btn_add):
-            row.addWidget(w)
-        layout.addWidget(entry_box)
+        self.depot_in = QComboBox()
+
+        add_btn = QPushButton("Buchung speichern")
+        add_btn.clicked.connect(self._add_dividend)
+
+        for w in (
+            self.shares_in,
+            self.gross_in,
+            self.curr_in,
+            self.fx_in,
+            self.tax_in,
+            self.broker_in,
+            self.depot_in,
+            add_btn,
+        ):
+            r2.addWidget(w)
+        form.addRow("Beträge & Depot:", r2)
+        layout.addWidget(add_box)
+
+    def _reload_depots_ui(self):
+        cur_filter = self.depot_filter.currentText()
+        filter_opts = ["Alle Depots"]
+        depot_names = ["Donovia Depot", "Scalable Depot", "ING Depot"]
+
+        if hasattr(self.db, "get_depots"):
+            rows = self.db.get_depots()
+            if rows:
+                depot_names = [d["name"] for d in rows]
+                for d in rows:
+                    filter_opts.append(f"{d['name']} ({d['broker']})")
+
+        self.depot_filter.blockSignals(True)
+        self.depot_filter.clear()
+        self.depot_filter.addItems(filter_opts)
+        if cur_filter in filter_opts:
+            self.depot_filter.setCurrentText(cur_filter)
+        self.depot_filter.blockSignals(False)
+
+        cur_depot = self.depot_in.currentText()
+        self.depot_in.clear()
+        self.depot_in.addItems(depot_names)
+        if cur_depot in depot_names:
+            self.depot_in.setCurrentText(cur_depot)
+
+    def _matches_depot_filter(self, row, selected_filter: str) -> bool:
+        if not selected_filter or selected_filter == "Alle Depots":
+            return True
+        keys = row.keys() if hasattr(row, "keys") else []
+        broker = row["broker"] if "broker" in keys else ""
+        depot_name = (
+            row["depot_name"]
+            if "depot_name" in keys and row["depot_name"]
+            else f"{broker} Depot"
+        )
+        pair = f"{depot_name} ({broker})"
+        return selected_filter in (pair, depot_name, broker)
+
+    def refresh(self):
+        self._reload_depots_ui()
+        selected_filter = self.depot_filter.currentText()
+
+        forecast_eur = 0.0
+        for a in self.db.get_assets(only_portfolio=True):
+            if self._matches_depot_filter(a, selected_filter):
+                ann_native = calc_asset_projected_annual_gross(a)
+                forecast_eur += to_eur(ann_native, a["currency"] or "EUR")
+
+        self.table.setRowCount(0)
+        received_net = 0.0
+        planned_net = 0.0
+
+        for d in self.db.get_dividends():
+            if not self._matches_depot_filter(d, selected_filter):
+                continue
+            keys = d.keys() if hasattr(d, "keys") else []
+            depot_name = (
+                d["depot_name"]
+                if "depot_name" in keys and d["depot_name"]
+                else f"{d['broker']} Depot"
+            )
+            net_val = float(d["net_eur"] or 0.0)
+            if d["status"] == "Erhalten":
+                received_net += net_val
+            else:
+                planned_net += net_val
+
+            idx = self.table.rowCount()
+            self.table.insertRow(idx)
+            vals = [
+                d["id"],
+                d["ticker"],
+                d["asset_name"],
+                d["frequency"],
+                d["ex_date"],
+                d["pay_date"],
+                d["status"],
+                f"{float(d['shares']):.2f}",
+                f"{float(d['gross_amount']):.2f}",
+                d["currency"],
+                f"{float(d['tax_total']):.2f}",
+                f"{net_val:.2f}",
+                d["broker"],
+                depot_name,
+            ]
+            for c, v in enumerate(vals):
+                self.table.setItem(idx, c, QTableWidgetItem(str(v)))
+
+        total_booked = received_net + planned_net
+        self.summary_label.setText(
+            f"<b>Prognose/Jahr (Portfolio):</b> {forecast_eur:,.2f} EUR   |   "
+            f"<b>Erhalten (Netto):</b> {received_net:,.2f} EUR   |   "
+            f"<b>Geplant (Netto):</b> {planned_net:,.2f} EUR   |   "
+            f"<b>Gebucht gesamt:</b> {total_booked:,.2f} EUR"
+        )
 
     def _selected_id_and_row(self):
         row = self.table.currentRow()
@@ -131,166 +238,36 @@ class DividendsView(QWidget):
             return None, -1
         return int(self.table.item(row, 0).text()), row
 
-    def refresh(self):
-        rows = self.db.get_dividends()
-        self.table.setRowCount(0)
-        for d in rows:
-            idx = self.table.rowCount()
-            self.table.insertRow(idx)
-            freq = d["frequency"] if "frequency" in d.keys() else "Quartalsweise"
-            vals = [
-                d["id"],
-                d["ticker"],
-                d["asset_name"],
-                freq,
-                f"{float(d['shares']):.2f}",
-                f"{float(d['gross_amount']):.2f}",
-                d["currency"],
-                f"{float(d['tax_total']):.2f}",
-                f"{float(d['net_eur']):.2f}",
-                d["status"],
-                d["broker"],
-            ]
-            for c, v in enumerate(vals):
-                item = QTableWidgetItem(str(v))
-                if d["status"] == "Erhalten":
-                    item.setForeground(QColor("#2e7d32"))
-                elif d["status"] == "Geplant":
-                    item.setForeground(QColor("#1565c0"))
-                self.table.setItem(idx, c, item)
-
-        if self.table.rowCount() > 0 and self.table.currentRow() < 0:
-            self.table.selectRow(0)
-        self._update_detail_panel()
-
-    def _update_detail_panel(self):
-        div_id, _ = self._selected_id_and_row()
-        assets = self.db.get_assets(only_portfolio=False)
-        best = max(assets, key=lambda x: float(x["yield_pct"] or 0.0)) if assets else None
-
-        if div_id is None:
-            self.detail_label.setText("Keine Buchung ausgewählt.")
-            self.compare_label.setText("")
-            self.plan_chart.plot_bar("Zukunftsplan (Netto EUR)", ["J1", "J2", "J3", "J4", "J5"], [0, 0, 0, 0, 0])
-            return
-
-        d = self.db.conn.execute("SELECT * FROM dividends WHERE id = ?", (div_id,)).fetchone()
-        if not d:
-            return
-        asset = self.db.get_asset_by_ticker(d["ticker"])
-        freq = d["frequency"] if "frequency" in d.keys() else "Quartalsweise"
-        mult = 12.0 if freq == "Monatlich" else 4.0 if freq == "Quartalsweise" else 2.0 if freq == "Halbjährlich" else 1.0
-        base_annual_net = float(d["net_eur"]) * mult
-
-        if asset:
-            desc = asset["description"] or "Keine Firmenbeschreibung hinterlegt."
-            self.detail_label.setText(
-                f"<b>{asset['name']} ({asset['ticker']})</b> – {asset['asset_type']} | "
-                f"Sektor: <b>{asset['sector']}</b> | Land: <b>{asset['country']}</b> | "
-                f"Rendite: <b>{float(asset['yield_pct']):.1f}%</b><br>{desc}"
-            )
-        else:
-            self.detail_label.setText(
-                f"<b>{d['asset_name']} ({d['ticker']})</b> | Zahltag: {d['pay_date']} | Broker: {d['broker']}"
-            )
-
-        if best:
-            self.compare_label.setText(
-                f"<b>Bester Vergleich / Vorschlag:</b> {best['name']} ({best['ticker']}) – "
-                f"<b>{float(best['yield_pct']):.1f}%</b> ({best['frequency']}, {best['broker']})"
-            )
-
-        years = ["Jahr 1", "Jahr 2", "Jahr 3", "Jahr 4", "Jahr 5"]
-        proj = [base_annual_net * ((1.05) ** i) for i in range(5)]
-        if self.chart_mode.currentText() == "Liniendiagramm":
-            self.plan_chart.plot_line(f"Zukunftsplan {d['ticker']} (Netto EUR/Jahr)", years, proj, "EUR/Jahr")
-        else:
-            self.plan_chart.plot_bar(f"Zukunftsplan {d['ticker']} (Netto EUR/Jahr)", years, proj, "EUR/Jahr")
-
     def _add_dividend(self):
-        t = self.t_in.text().strip().upper()
+        t = self.ticker_in.text().strip().upper()
         if not t:
-            QMessageBox.information(self, "Hinweis", "Bitte einen Ticker eingeben.")
+            QMessageBox.warning(self, "Fehlende Angabe", "Bitte einen Ticker eingeben.")
             return
-        curr = self.c_in.currentText()
-        gross = float(self.g_in.value())
-        asset = self.db.get_asset_by_ticker(t)
-        country = asset["country"] if asset else ("USA" if curr == "USD" else "Deutschland")
-        settings = self.db.get_settings()
-        _, tax_eur, net_eur = calc_dividend_net_eur(
-            gross_amount=gross,
-            currency=curr,
-            country=country,
-            abgeltungssteuer_pct=float(settings.get("abgeltungssteuer_pct", "25.0")),
-            soli_pct=float(settings.get("soli_pct", "5.5")),
-            freibetrag_remaining_eur=0.0,
-        )
+        name = self.name_in.text().strip() or t
+        fx = 1.0 if self.curr_in.currentText() == "EUR" else float(self.fx_in.value())
+        gross_eur = float(self.gross_in.value()) * fx
+        net_eur = max(0.0, gross_eur - float(self.tax_in.value()))
+
         self.db.add_dividend(
             {
                 "ticker": t,
-                "asset_name": self.n_in.text().strip() or t,
+                "asset_name": name,
                 "frequency": self.freq_in.currentText(),
-                "ex_date": self.d_in.text().strip(),
-                "pay_date": self.d_in.text().strip(),
-                "status": self.s_in.currentText(),
-                "shares": float(self.sh_in.value()),
-                "gross_amount": gross,
-                "currency": curr,
-                "fx_to_eur": fx_rate(curr),
-                "tax_total": tax_eur,
+                "ex_date": self.ex_in.text().strip(),
+                "pay_date": self.pay_in.text().strip(),
+                "status": self.status_in.currentText(),
+                "shares": float(self.shares_in.value()),
+                "gross_amount": float(self.gross_in.value()),
+                "currency": self.curr_in.currentText(),
+                "fx_to_eur": fx,
+                "tax_total": float(self.tax_in.value()),
                 "net_eur": net_eur,
-                "broker": self.b_in.currentText() or "Scalable Capital",
+                "broker": self.broker_in.currentText() or "Donovia Broker",
+                "depot_name": self.depot_in.currentText() or "Donovia Depot",
             }
         )
-        self.t_in.clear()
-        self.n_in.clear()
-        self.data_changed.emit()
-
-    def _edit_selected(self):
-        div_id, _ = self._selected_id_and_row()
-        if div_id is None:
-            return
-        d = self.db.conn.execute("SELECT * FROM dividends WHERE id = ?", (div_id,)).fetchone()
-        if not d:
-            return
-        dlg = QDialog(self)
-        dlg.setWindowTitle(f"Dividende verwalten – {d['ticker']}")
-        form = QFormLayout(dlg)
-        gross_in = QDoubleSpinBox(); gross_in.setRange(0.0, 1_000_000); gross_in.setDecimals(2); gross_in.setValue(float(d["gross_amount"]))
-        tax_in = QDoubleSpinBox(); tax_in.setRange(0.0, 1_000_000); tax_in.setDecimals(2); tax_in.setValue(float(d["tax_total"]))
-        net_in = QDoubleSpinBox(); net_in.setRange(0.0, 1_000_000); net_in.setDecimals(2); net_in.setValue(float(d["net_eur"]))
-        status_in = QComboBox(); status_in.addItems(["Erhalten", "Geplant"]); status_in.setCurrentText(d["status"])
-        form.addRow("Brutto:", gross_in)
-        form.addRow("Steuern (EUR):", tax_in)
-        form.addRow("Netto (EUR):", net_in)
-        form.addRow("Status:", status_in)
-        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        btns.accepted.connect(dlg.accept)
-        btns.rejected.connect(dlg.reject)
-        form.addRow(btns)
-        if dlg.exec() == QDialog.DialogCode.Accepted:
-            data = dict(d)
-            data.update(
-                {
-                    "gross_amount": float(gross_in.value()),
-                    "tax_total": float(tax_in.value()),
-                    "net_eur": float(net_in.value()),
-                    "status": status_in.currentText(),
-                }
-            )
-            self.db.update_dividend(div_id, data)
-            self.data_changed.emit()
-
-    def _toggle_status(self):
-        div_id, _ = self._selected_id_and_row()
-        if div_id is None:
-            return
-        d = self.db.conn.execute("SELECT * FROM dividends WHERE id = ?", (div_id,)).fetchone()
-        if not d:
-            return
-        data = dict(d)
-        data["status"] = "Geplant" if d["status"] == "Erhalten" else "Erhalten"
-        self.db.update_dividend(div_id, data)
+        self.ticker_in.clear()
+        self.name_in.clear()
         self.data_changed.emit()
 
     def _move_row(self, delta: int):
@@ -307,6 +284,5 @@ class DividendsView(QWidget):
         div_id, _ = self._selected_id_and_row()
         if div_id is None:
             return
-        if QMessageBox.question(self, "Löschen", "Ausgewählte Dividendenbuchung löschen?") == QMessageBox.StandardButton.Yes:
-            self.db.delete_dividend(div_id)
-            self.data_changed.emit()
+        self.db.delete_dividend(div_id)
+        self.data_changed.emit()
