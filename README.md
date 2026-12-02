@@ -1,6 +1,6 @@
-# dividenden-skrooge
+# Donovia Dividend-Skrooge
 Hobby-Projekt zur Dividenden-Auswertung / -Verwaltung
-# dividenden-skrooge
+# Donovia Dividend-Skrooge
 
 Ein privates **Hobby-Projekt** zur übersichtlichen Auswertung, Aufbereitung und Verwaltung von Dividendenzahlungen im Zusammenspiel mit **Skrooge**.
 
