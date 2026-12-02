@@ -1,5 +1,12 @@
+build-dir/
+.flatpak-builder/
+flatpak-source/
 __pycache__/
-*.py[cod]
-*.sqlite*
-*.db
-.DS_Store
+*.pyc
+*.bak
+.git/
+data/
+dist/
+rpmbuild/
+flatpak-wheels/
+.pytest_cache/

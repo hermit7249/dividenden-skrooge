@@ -1,5 +1,7 @@
 import os
 import sys
+from pathlib import Path
+
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QAction, QIcon, QKeySequence
 from PySide6.QtWidgets import (
@@ -32,6 +34,16 @@ from ui.views.portfolio_view import PortfolioView
 from ui.views.settings_view import SettingsView
 from ui.widgets.calc_dialog import CalculatorWindow
 from ui.widgets.sidebar_info_dock import SidebarInfoDock
+
+
+def _apply_app_icon(app: QApplication) -> None:
+    base_dir = Path(__file__).resolve().parent
+    local_icon = base_dir / "assets/icons/de.nbxhome.divipulse.svg"
+    flatpak_icon = Path("/app/share/icons/hicolor/scalable/apps/de.nbxhome.divipulse.svg")
+
+    icon_path = local_icon if local_icon.exists() else flatpak_icon
+    if icon_path.exists():
+        app.setWindowIcon(QIcon(str(icon_path)))
 
 
 def _sync_portfolio_quotes_now(db, on_done=None) -> int:
@@ -440,6 +452,7 @@ class DividendSkroogeWindow(QMainWindow):
 
 def main():
     app = QApplication(sys.argv)
+    _apply_app_icon(app)
     app.setApplicationName("Dividendenmanager")
     _configure_kde_environment()
     theme_info = detect_theme_info(app)
