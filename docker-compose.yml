@@ -1,0 +1,13 @@
+services:
+  dividenden-skrooge-web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    container_name: dividenden-skrooge-web
+    restart: unless-stopped
+    ports:
+      - "8044:8080"
+    environment:
+      - DIVIDEND_DB_PATH=/app/data/dividends.db
+    volumes:
+      - ./data:/app/data

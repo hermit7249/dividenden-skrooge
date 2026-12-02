@@ -1,0 +1,60 @@
+app-id: de.nbxhome.divipulse
+runtime: org.kde.Platform
+runtime-version: "6.11"
+sdk: org.kde.Sdk
+base: io.qt.PySide.BaseApp
+base-version: "6.11"
+
+command: divipulse
+
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+
+modules:
+  - name: divipulse
+    buildsystem: simple
+
+    build-commands:
+      # Anwendungsverzeichnis
+      - install -d /app/share/divipulse
+
+      # Programmdateien installieren
+      - cp -a core db ui assets main.py /app/share/divipulse/
+
+      # Python-Abhängigkeiten installieren
+      - install -d /app/lib/python3.13/site-packages
+      - |
+        for wheel in flatpak-wheels/*.whl; do
+          case "$wheel" in
+            *numpy-*) continue ;;
+          esac
+          echo "Installiere $wheel"
+          unzip -oq "$wheel" -d /app/lib/python3.13/site-packages
+        done
+
+      # Desktop-Datei installieren und Starter korrigieren
+      - install -d /app/share/applications
+      - |
+        sed 's/^Exec=.*/Exec=divipulse/' \
+          de.nbxhome.divipulse.desktop \
+          > /app/share/applications/de.nbxhome.divipulse.desktop
+
+      # SVG-Anwendungssymbol installieren
+      - install -Dm644 assets/icons/de.nbxhome.divipulse.svg /app/share/icons/hicolor/scalable/apps/de.nbxhome.divipulse.svg
+      # Programmstarter erstellen
+      - install -d /app/bin
+      - |
+        cat > /app/bin/divipulse <<'EOF'
+        #!/bin/sh
+        export PYTHONPATH="/app/share/divipulse:/app/lib/python3.13/site-packages${PYTHONPATH:+:$PYTHONPATH}"
+        exec /usr/bin/python3 /app/share/divipulse/main.py "$@"
+        EOF
+        chmod 755 /app/bin/divipulse
+
+    sources:
+      - type: dir
+        path: flatpak-source

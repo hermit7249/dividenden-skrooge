@@ -7,3 +7,5 @@ dist/
 *.db
 .venv/
 venv/
+*.bak
+*.backup

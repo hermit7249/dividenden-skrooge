@@ -1,0 +1,8 @@
+build-dir/
+.flatpak-builder/
+flatpak-source/
+__pycache__/
+*.pyc
+*.bak
+.git/
+data/

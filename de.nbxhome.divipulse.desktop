@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=DiviPulse
+Comment=Portfolio und Dividenden verwalten
+Exec=de.nbxhome.divipulse
+Icon=de.nbxhome.divipulse
+Terminal=false
+Categories=Office;Finance;
