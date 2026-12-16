@@ -1,194 +1,520 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="de" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Dividenden Skrooge — Web UI</title>
+  <title>Donovia — Dividenden & Portfolio</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <div class="shell">
-    <aside class="sidebar">
-      <div class="brand">
-        <span class="brand-badge">DS</span>
+  <img id="bg-wallpaper-img" class="bg-wallpaper-img hidden" alt="" aria-hidden="true" />
+  <div class="app-window">
+    <header class="title-header">
+      <div class="brand-box">
+        <svg class="donovia-logo" viewBox="0 0 32 32" width="24" height="24" aria-hidden="true">
+          <defs>
+            <linearGradient id="dnvGrad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#2563eb" />
+              <stop offset="100%" stop-color="#1e3a8a" />
+            </linearGradient>
+          </defs>
+          <rect x="2" y="2" width="28" height="28" rx="6" fill="url(#dnvGrad)" />
+          <path d="M9 22V10h5.5c3.4 0 5.5 2.1 5.5 6s-2.1 6-5.5 6H9zm3.4-2.9h2c1.6 0 2.5-1 2.5-3.1s-.9-3.1-2.5-3.1h-2v6.2z" fill="#ffffff" />
+          <circle cx="23.5" cy="10.5" r="2.6" fill="#34d399" />
+        </svg>
         <div>
-          <div class="brand-title">Dividenden Skrooge</div>
-          <div class="brand-sub">Web-Oberfläche</div>
+          <div class="brand-name">Donovia</div>
+          <div class="brand-tag">KDE / Kvantum Finance Desk</div>
         </div>
       </div>
-      <nav class="nav" id="nav">
-        <button class="nav-btn active" data-tab="dashboard">Dashboard</button>
-        <button class="nav-btn" data-tab="assets">Portfolio & Assets</button>
-        <button class="nav-btn" data-tab="dividends">Dividenden</button>
-        <button class="nav-btn" data-tab="depots">Depots & Broker</button>
-        <button class="nav-btn" data-tab="news">News-Quellen</button>
-        <button class="nav-btn" data-tab="settings">Einstellungen</button>
-      </nav>
-      <div class="sidebar-footer"><div id="db-status" class="status-pill">Verbinde…</div></div>
-    </aside>
 
-    <main class="main">
-      <header class="topbar">
-        <h1 id="page-title">Dashboard</h1>
-        <button id="btn-refresh" class="btn btn-secondary">Aktualisieren</button>
-      </header>
-      <div id="toast" class="toast hidden"></div>
+      <div class="topbar-actions">
+        <label class="theme-switch" title="Dunkelmodus umschalten">
+          <input type="checkbox" id="toggle-dark-mode" />
+          <span>Dunkel</span>
+        </label>
+      </div>
+    </header>
 
-      <section id="tab-dashboard" class="tab-panel active">
-        <div id="kpi-grid" class="kpi-grid"></div>
-        <div id="chart-card" class="card">
-          <div class="card-header"><h2>Prognostizierte Monatsdividenden (EUR)</h2></div>
-          <div id="monthly-chart" class="monthly-chart"></div>
+    <div class="menubar" id="menubar">
+      <div class="menu-group">
+        <button class="menu-trigger" type="button" data-menu="file">Datei</button>
+        <div class="menu-dropdown" id="menu-file">
+          <button type="button" class="menu-action" data-act="refresh">Daten neu laden</button>
+          <button type="button" class="menu-action" data-act="jump-booking">Neue Dividendenbuchung</button>
+          <button type="button" class="menu-action" data-act="jump-settings">Einstellungen öffnen</button>
         </div>
-        <div class="grid-2">
-          <div class="card"><div class="card-header"><h2>Horizont-Projektionen</h2></div><div id="horizons-box" class="list-stack"></div></div>
-          <div id="table-card" class="card"><div class="card-header"><h2>Broker- & Depot-Auswertung</h2></div><div id="broker-analysis-box" class="list-stack"></div></div>
+      </div>
+      <div class="menu-group">
+        <button class="menu-trigger" type="button" data-menu="view">Ansicht</button>
+        <div class="menu-dropdown" id="menu-view">
+          <button type="button" class="menu-action" data-nav="dashboard">Dashboard</button>
+          <button type="button" class="menu-action" data-nav="finder">Aktien &amp; ETFs finden</button>
+          <button type="button" class="menu-action" data-nav="portfolio">Portfolio</button>
+          <button type="button" class="menu-action" data-nav="dividends">Dividenden</button>
+          <button type="button" class="menu-action" data-nav="news">News</button>
+          <button type="button" class="menu-action" data-nav="calendar">Kalender</button>
+          <button type="button" class="menu-action" data-nav="analytics">Analyse</button>
+          <button type="button" class="menu-action" data-act="toggle-theme">Hell / Dunkel umschalten</button>
         </div>
-      </section>
+      </div>
+      <div class="menu-group">
+        <button class="menu-trigger" type="button" data-menu="tools">Werkzeuge</button>
+        <div class="menu-dropdown" id="menu-tools">
+          <button type="button" class="menu-action" data-act="open-calc">Dividenden- &amp; Steuer-Rechner</button>
+          <button type="button" class="menu-action" data-act="focus-fx">Währungsrechner fokussieren</button>
+          <button type="button" class="menu-action" data-nav="news">News-Quellen &amp; Meldungen</button>
+        </div>
+      </div>
+    </div>
 
-      <section id="tab-assets" class="tab-panel">
-        <div class="card">
-          <div class="card-header row-between">
-            <div class="filter-group">
-              <button class="btn btn-sm active" data-asset-filter="portfolio">Im Portfolio</button>
-              <button class="btn btn-sm" data-asset-filter="all">Alle Assets</button>
+    <div class="toolbar" id="toolbar">
+      <button class="tool-btn" data-nav="finder">Aktien &amp; ETFs finden</button>
+      <button class="tool-btn" data-nav="dividends">Dividenden</button>
+      <button class="tool-btn" data-nav="news">News</button>
+      <button class="tool-btn" data-nav="calendar">Kalender</button>
+      <button class="tool-btn" data-nav="analytics">Analyse</button>
+      <button class="tool-btn" id="btn-calc">Rechner</button>
+      <button class="tool-btn" id="btn-refresh">Aktualisieren</button>
+      <button class="tool-btn" data-nav="settings">Einstellungen</button>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+
+    <div class="workspace">
+      <aside class="left-dock">
+        <div class="dock-box">
+          <div class="dock-title">Navigation</div>
+          <nav class="nav-list" id="nav">
+            <button class="nav-item active" data-tab="dashboard">Dashboard</button>
+            <button class="nav-item" data-tab="finder">Aktien &amp; ETFs finden</button>
+            <button class="nav-item" data-tab="portfolio">Portfolio</button>
+            <button class="nav-item" data-tab="dividends">Dividenden</button>
+            <button class="nav-item" data-tab="news">News</button>
+            <button class="nav-item" data-tab="calendar">Kalender</button>
+            <button class="nav-item" data-tab="analytics">Analyse</button>
+            <button class="nav-item" data-tab="settings">Einstellungen</button>
+          </nav>
+        </div>
+
+        <div class="dock-box">
+          <div class="dock-title">Währungen &amp; Umrechnung</div>
+          <div class="fx-form">
+            <div class="field-row">
+              <label for="fx-amount">Betrag</label>
+              <input id="fx-amount" type="number" step="0.01" value="100.00" />
             </div>
-            <button id="btn-new-asset" class="btn btn-primary">+ Neues Asset</button>
+            <div class="field-row">
+              <label for="fx-from">Währung</label>
+              <select id="fx-from">
+                <option value="USD" selected>USD</option>
+                <option value="EUR">EUR</option>
+                <option value="CHF">CHF</option>
+                <option value="GBP">GBP</option>
+                <option value="DKK">DKK</option>
+              </select>
+            </div>
+            <div class="fx-result" id="fx-result">In EUR: 92,00 EUR</div>
           </div>
-          <form id="asset-form" class="form-panel hidden">
-            <h3 id="asset-form-title">Asset anlegen</h3>
-            <input type="hidden" id="asset-id" />
-            <div class="form-grid">
-              <label>Ticker* <input type="text" id="asset-ticker" required /></label>
-              <label>Name* <input type="text" id="asset-name" required /></label>
-              <label>ISIN <input type="text" id="asset-isin" /></label>
-              <label>Typ <input type="text" id="asset-type" value="Aktie" /></label>
-              <label>Währung <input type="text" id="asset-currency" value="EUR" /></label>
-              <label>Kurs <input type="number" step="0.0001" id="asset-price" value="0" /></label>
-              <label>Rendite (%) <input type="number" step="0.01" id="asset-yield" value="0" /></label>
-              <label>Rhythmus <input type="text" id="asset-frequency" value="Quartalsweise" /></label>
-              <label>Ausschüttungsmonate <input type="text" id="asset-pay-months" placeholder="1,4,7,10" /></label>
-              <label>TER (%) <input type="number" step="0.01" id="asset-ter" value="0" /></label>
-              <label>Anteile <input type="number" step="0.0001" id="asset-shares" value="0" /></label>
-              <label>Kaufkurs <input type="number" step="0.0001" id="asset-avg-buy" value="0" /></label>
-              <label>Broker <input type="text" id="asset-broker" /></label>
-              <label>Depot <input type="text" id="asset-depot" /></label>
-              <label>Nächster Zahltag <input type="text" id="asset-next-pay" placeholder="2026-12-15" /></label>
-              <label>Im Portfolio <select id="asset-in-portfolio"><option value="1">Ja</option><option value="0">Nein</option></select></label>
+          <table class="mini-table" id="fx-table">
+            <thead>
+              <tr><th>Währung</th><th>Kurs -&gt; EUR</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>EUR</td><td>1.0000</td></tr>
+              <tr><td>USD</td><td>0.9200</td></tr>
+              <tr><td>CHF</td><td>1.0600</td></tr>
+              <tr><td>GBP</td><td>1.1900</td></tr>
+              <tr><td>DKK</td><td>0.1340</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </aside>
+
+      <main class="center-pane">
+    <div class="doc-tabs-bar" id="doc-tabs-bar">
+      <button type="button" class="doc-tab active" data-doc-tab="dashboard">Dashboard</button>
+      <button type="button" class="doc-tab" data-doc-tab="dividends">Dividenden</button>
+      <button type="button" class="doc-tab" data-doc-tab="finder">Aktien &amp; ETFs finden</button>
+    </div>
+        <div class="kpi-strip" id="kpi-strip">Lade Kennzahlen…</div>
+
+                <section id="tab-dashboard" class="view-panel active">
+          <div class="dash-grid">
+            <div class="panel-card">
+              <div class="panel-head">Balkendiagramm — Monatsverlauf (EUR)</div>
+              <div id="chart-monthly" class="chart-area"></div>
             </div>
-            <label class="full-row">Notiz <input type="text" id="asset-desc" /></label>
-            <div class="form-actions">
-              <button type="submit" class="btn btn-primary">Speichern</button>
-              <button type="button" id="btn-cancel-asset" class="btn btn-secondary">Abbrechen</button>
+            <div class="panel-card">
+              <div class="panel-head">Kreisdiagramm — Verteilung nach Broker / Depot</div>
+              <div id="chart-pie-wrap" class="pie-panel"></div>
+            </div>
+            <div class="panel-card info-side">
+              <div class="panel-head">Nächster Termin &amp; Prognose</div>
+              <div id="next-event-box" class="info-text">Wird geladen…</div>
+            </div>
+          </div>
+
+          <div class="dash-bottom-grid">
+            <div class="panel-card">
+              <div class="panel-head">Kompakt-Liste — Nächste Zahlungen &amp; Rhythmen</div>
+              <ul id="dash-upcoming-list" class="dash-list"></ul>
+            </div>
+            <div class="panel-card">
+              <div class="panel-head">Tabelle — Aktuelle Dividendenbuchungen</div>
+              <div id="dash-dividends-table" class="table-wrap"></div>
+            </div>
+          </div>
+        </section>
+
+                        <section id="tab-finder" class="view-panel">
+      <div class="panel-card">
+        <div class="panel-head">Aktien &amp; ETFs finden:</div>
+        <div class="finder-top-bar">
+          <label class="inline-lbl">Suche:
+            <input id="finder-search" type="text" placeholder="Suche oder Ticker/Name eingeben (z. B. AAPL, Apple, O, VWCE)…" />
+          </label>
+          <div class="finder-right-actions">
+            <label class="inline-lbl">Stück:
+              <input id="finder-quick-shares" type="number" step="0.01" value="10.00" class="qty-input" />
+            </label>
+            <button id="btn-finder-park" class="btn-secondary" type="button">Ins Portfolio parken</button>
+          </div>
+        </div>
+
+        <div id="finder-list" class="table-wrap"></div>
+
+        <div class="finder-cmd-row">
+          <div class="finder-cmd-left">
+            <button id="btn-finder-edit" class="btn-secondary" type="button">Verwalten / Bearbeiten</button>
+            <button id="btn-finder-up" class="btn-secondary" type="button">▲ Hoch</button>
+            <button id="btn-finder-down" class="btn-secondary" type="button">▼ Runter</button>
+            <button id="btn-finder-to-pf" class="btn-secondary" type="button">In Portfolio verschieben</button>
+          </div>
+          <button id="btn-finder-del" class="btn-secondary" type="button">Löschen</button>
+        </div>
+
+        <div class="finder-insert-box">
+          <div class="sub-head">Suche, Börsenplätze &amp; Neues Wertpapier / ETF einfügen</div>
+          <div class="finder-search-line">
+            <input id="finder-market-query" type="text" placeholder="Suche oder Ticker/Name eingeben (z. B. AAPL, Apple, O, VWCE)…" />
+            <select id="finder-market-filter" class="market-select">
+              <option value="Alle">Alle</option>
+              <option value="Aktie">Aktie</option>
+              <option value="ETF">ETF</option>
+            </select>
+            <button id="btn-search-exchanges" class="btn-secondary" type="button">Börsenplätze suchen</button>
+            <button id="btn-popout-finder" class="btn-secondary" type="button">Als kleines Fenster</button>
+          </div>
+
+          <div class="sub-label">Gefundene Börsenplätze (anklicken und in Liste einfügen)</div>
+          <div id="finder-exchanges-table" class="table-wrap compact-table"></div>
+
+          <div class="finder-insert-actions">
+            <button id="btn-insert-list" class="btn-secondary" type="button">In Liste einfügen</button>
+            <button id="btn-insert-portfolio" class="btn-secondary" type="button">In Liste Portfolio einfügen</button>
+          </div>
+
+          <form id="finder-quick-form" class="desktop-insert-form">
+            <div class="insert-row">
+              <span class="insert-lbl">Stammdaten:</span>
+              <input id="ins-ticker" type="text" placeholder="Ticker (z. B. AAPL)" required />
+              <input id="ins-isin" type="text" placeholder="ISIN" />
+              <input id="ins-name" type="text" placeholder="Name (z. B. Apple Inc.)" required />
+              <select id="ins-type">
+                <option value="Aktie">Aktie</option>
+                <option value="ETF">ETF</option>
+              </select>
+              <input id="ins-sector" type="text" placeholder="Technologie" />
+              <input id="ins-country" type="text" placeholder="USA" />
+            </div>
+            <div class="insert-row">
+              <span class="insert-lbl">Konditionen:</span>
+              <select id="ins-currency">
+                <option value="EUR">EUR</option>
+                <option value="USD" selected>USD</option>
+                <option value="CHF">CHF</option>
+                <option value="GBP">GBP</option>
+                <option value="DKK">DKK</option>
+              </select>
+              <input id="ins-price" type="number" step="0.01" placeholder="Kurs: 60,00" value="60.00" />
+              <input id="ins-yield" type="number" step="0.01" placeholder="0,50 %" value="0.50" />
+              <select id="ins-freq">
+                <option value="Monatlich">Monatlich</option>
+                <option value="Quartalsweise">Quartalsweise</option>
+                <option value="Halbjährlich">Halbjährlich</option>
+                <option value="Jährlich">Jährlich</option>
+              </select>
+              <input id="ins-pay-months" type="text" placeholder="02,05,08,11" value="02,05,08,11" />
+              <input id="ins-ter" type="number" step="0.01" placeholder="TER: 0,20 %" value="0.20" />
+              <input id="ins-broker" type="text" placeholder="Scalable Capital" value="Scalable Capital" />
+              <button id="btn-ins-pf" type="submit" class="btn-secondary">In Liste Portfolio einfügen</button>
             </div>
           </form>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>Ticker</th><th>Name</th><th>Typ</th><th>Kurs</th><th>Rendite</th><th>Anteile</th><th>Kaufkurs</th><th>Depot / Broker</th><th>Status</th><th>Aktionen</th></tr></thead>
-              <tbody id="assets-tbody"></tbody>
-            </table>
-          </div>
         </div>
-      </section>
+      </div>
+    </section>
 
-      <section id="tab-dividends" class="tab-panel">
-        <div class="card">
-          <div class="card-header row-between"><h2>Dividenden-Zahlungen</h2><button id="btn-new-div" class="btn btn-primary">+ Dividende erfassen</button></div>
-          <form id="div-form" class="form-panel hidden">
-            <h3 id="div-form-title">Dividende erfassen</h3>
-            <input type="hidden" id="div-id" />
-            <div class="form-grid">
-              <label>Ticker* <input type="text" id="div-ticker" required /></label>
-              <label>Asset-Name <input type="text" id="div-asset-name" /></label>
-              <label>Zahltag <input type="date" id="div-pay-date" /></label>
-              <label>Ex-Tag <input type="date" id="div-ex-date" /></label>
-              <label>Status <select id="div-status"><option value="Ausgezahlt">Ausgezahlt</option><option value="Angekündigt">Angekündigt</option></select></label>
-              <label>Anteile <input type="number" step="0.0001" id="div-shares" value="0" /></label>
-              <label>Bruttobetrag* <input type="number" step="0.01" id="div-gross" required value="0" /></label>
-              <label>Währung <input type="text" id="div-currency" value="EUR" /></label>
-              <label>FX -> EUR <input type="number" step="0.0001" id="div-fx" value="1.0" /></label>
-              <label>Steuern gesamt <input type="number" step="0.01" id="div-tax" value="0" /></label>
-              <label>Netto EUR <input type="number" step="0.01" id="div-net-eur" placeholder="auto" /></label>
-              <label>Broker <input type="text" id="div-broker" /></label>
-              <label>Depot <input type="text" id="div-depot" /></label>
-            </div>
-            <div class="form-actions">
-              <button type="submit" class="btn btn-primary">Speichern</button>
-              <button type="button" id="btn-cancel-div" class="btn btn-secondary">Abbrechen</button>
-            </div>
-          </form>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>Zahltag</th><th>Ticker</th><th>Asset</th><th>Brutto</th><th>Steuern</th><th>Netto (EUR)</th><th>Depot / Broker</th><th>Status</th><th>Aktionen</th></tr></thead>
-              <tbody id="dividends-tbody"></tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-
-      <section id="tab-depots" class="tab-panel">
-        <div class="grid-2">
-          <div class="card">
-            <div class="card-header row-between"><h2>Depots</h2><button id="btn-new-depot" class="btn btn-primary btn-sm">+ Depot</button></div>
-            <form id="depot-form" class="form-panel hidden">
-              <div class="form-grid">
-                <label>Name* <input type="text" id="depot-name" required /></label>
-                <label>Broker <input type="text" id="depot-broker" /></label>
-                <label>Typ <input type="text" id="depot-type" value="Wertpapierdepot" /></label>
-                <label>Währung <input type="text" id="depot-currency" value="EUR" /></label>
+                <section id="tab-portfolio" class="view-panel">
+          <div class="panel-card pf-desktop-card">
+            <div class="pf-kpi-strip">
+              <div id="pf-summary-bar" class="pf-summary-text">Positionen: 0 | Depotwert (ca.): 0,00 EUR | Kursgewinn (ca.): +0,00 EUR</div>
+              <div class="pf-top-controls">
+                <label class="inline-lbl">Depot / Broker:
+                  <select id="pf-filter-scope">
+                    <option value="ALL">Alle Depots</option>
+                  </select>
+                </label>
+                <button id="btn-pf-add-depot-box" type="button" class="btn-secondary">+ Depot / Interne Box</button>
+                <label class="inline-lbl">Detailfenster:
+                  <select id="pf-detail-pos">
+                    <option value="right">Detailfenster: Rechts</option>
+                    <option value="bottom">Detailfenster: Unten</option>
+                  </select>
+                </label>
               </div>
-              <label class="full-row">Notiz <input type="text" id="depot-note" /></label>
-              <div class="form-actions"><button type="submit" class="btn btn-primary btn-sm">Speichern</button></div>
-            </form>
-            <div id="depots-list" class="list-stack"></div>
-          </div>
-          <div class="card">
-            <div class="card-header row-between"><h2>Broker</h2><button id="btn-new-broker" class="btn btn-primary btn-sm">+ Broker</button></div>
-            <form id="broker-form" class="form-panel hidden">
-              <div class="form-grid">
-                <label>Name* <input type="text" id="broker-name" required /></label>
-                <label>Gebühr (EUR) <input type="number" step="0.01" id="broker-fee" value="0.99" /></label>
-                <label>Land <input type="text" id="broker-country" value="Deutschland" /></label>
+            </div>
+
+            <div id="pf-split-workspace" class="pf-split-grid">
+              <div class="pf-left-pane">
+                <div class="panel-head">Portfolio-Arbeitsplatz (Positionen Zuordnung)</div>
+                <div id="portfolio-list" class="table-wrap pf-main-table-wrap"></div>
+                <div class="finder-cmd-row">
+                  <div class="finder-cmd-left">
+                    <button id="btn-pf-edit" type="button" class="btn-secondary">Verwalten / Bearbeiten</button>
+                    <button id="btn-pf-up" type="button" class="btn-secondary">▲ Hoch</button>
+                    <button id="btn-pf-down" type="button" class="btn-secondary">▼ Runter</button>
+                    <button id="btn-pf-remove" type="button" class="btn-secondary">Aus Portfolio entfernen</button>
+                  </div>
+                  <button id="btn-pf-delete" type="button" class="btn-secondary">Löschen</button>
+                </div>
               </div>
-              <div class="form-actions"><button type="submit" class="btn btn-primary btn-sm">Speichern</button></div>
+
+              <aside id="pf-right-detail" class="pf-right-pane">
+                <div class="panel-head">Übersichts-Details (Wo liegt welche Aktie?)</div>
+                <div id="pf-detail-card" class="pf-detail-body"></div>
+                <div class="panel-head pf-sub-head">Depot-Zuordnung (Alle Positionen):</div>
+                <div id="pf-depot-zuordnung" class="pf-zuordnung-list"></div>
+              </aside>
+            </div>
+          </div>
+        </section>
+
+        <section id="tab-dividends" class="view-panel">
+          <div class="panel-card">
+            <div class="panel-head">Dividendenbuchungen &amp; Prognosen</div>
+            <div class="filter-bar">
+              <label class="inline-lbl">Status:
+                <select id="filter-status">
+                  <option value="">Alle Status</option>
+                  <option value="Erhalten">Erhalten</option>
+                  <option value="Ausgezahlt">Ausgezahlt</option>
+                  <option value="Geplant">Geplant</option>
+                  <option value="Dividende erkannt (offen)">Dividende erkannt (offen)</option>
+                </select>
+              </label>
+              <label class="inline-lbl">Suche:
+                <input id="filter-query" type="text" placeholder="Ticker, Wertpapier, Depot…" />
+              </label>
+            </div>
+            <div id="dividends-table-wrap" class="table-wrap"></div>
+
+            <form id="dividend-form" class="booking-form">
+              <div class="booking-title">Dividendenbuchung hinzufügen / bearbeiten</div>
+              <div class="booking-grid">
+                <input type="hidden" id="div-id" />
+                <label class="field-box">Ticker
+                  <input id="div-ticker" type="text" placeholder="z. B. O, VHYL" required />
+                </label>
+                <label class="field-box">Wertpapiername
+                  <input id="div-name" type="text" placeholder="Name des Wertpapiers" required />
+                </label>
+                <label class="field-box">Rhythmus
+                  <select id="div-rhythm">
+                    <option value="Monatlich">Monatlich</option>
+                    <option value="Quartalsweise">Quartalsweise</option>
+                    <option value="Halbjährlich">Halbjährlich</option>
+                    <option value="Jährlich">Jährlich</option>
+                  </select>
+                </label>
+                <label class="field-box">Ex-Tag
+                  <input id="div-ex-date" type="date" />
+                </label>
+                <label class="field-box">Zahltag
+                  <input id="div-pay-date" type="date" />
+                </label>
+                <label class="field-box">Status
+                  <select id="div-status">
+                    <option value="Geplant">Geplant</option>
+                    <option value="Erhalten">Erhalten</option>
+                    <option value="Ausgezahlt">Ausgezahlt</option>
+                    <option value="Dividende erkannt (offen)">Dividende erkannt (offen)</option>
+                  </select>
+                </label>
+                <label class="field-box">Stück
+                  <input id="div-shares" type="number" step="0.01" value="10" />
+                </label>
+                <label class="field-box">Brutto
+                  <input id="div-gross" type="number" step="0.01" value="0" />
+                </label>
+                <label class="field-box">Währung
+                  <select id="div-currency">
+                    <option value="EUR">EUR</option>
+                    <option value="USD">USD</option>
+                    <option value="CHF">CHF</option>
+                    <option value="GBP">GBP</option>
+                  </select>
+                </label>
+                <label class="field-box">FX -&gt; EUR
+                  <input id="div-fx" type="number" step="0.0001" value="1.0" />
+                </label>
+                <label class="field-box">Steuern
+                  <input id="div-tax" type="number" step="0.01" value="0" />
+                </label>
+                <label class="field-box">Broker
+                  <input id="div-broker" type="text" placeholder="z. B. ING" />
+                </label>
+                <label class="field-box">Depot
+                  <input id="div-depot" type="text" placeholder="z. B. ING Depot" />
+                </label>
+              </div>
+              <div class="booking-actions">
+                <button type="submit" class="btn-primary" id="btn-save-div">Buchung speichern</button>
+                <button type="button" class="btn-secondary" id="btn-reset-div">Formular leeren</button>
+              </div>
             </form>
-            <div id="brokers-list" class="list-stack"></div>
+          </div>
+        </section>
+
+        <section id="tab-news" class="view-panel">
+          <div class="panel-card">
+            <div class="panel-head">Markt- &amp; Dividenden-News (öffnet direkt im Browser-Tab)</div>
+            <div class="filter-bar">
+              <input id="news-filter-q" type="text" placeholder="Nach Ticker, Dividende oder Schlagwort filtern…" />
+              <select id="news-filter-source">
+                <option value="">Alle Quellen</option>
+              </select>
+              <button id="btn-load-news" class="btn-primary" type="button">Meldungen abrufen</button>
+            </div>
+            <div class="two-col">
+              <div class="sub-card">
+                <div class="sub-head">Aktuelle Meldungen (Klick öffnet neuen Tab)</div>
+                <div id="news-feed-list" class="news-feed">Klicke auf „Meldungen abrufen“ oder wähle eine Quelle.</div>
+              </div>
+              <div class="sub-card">
+                <div class="sub-head">Quellen verwalten</div>
+                <div class="inline-form">
+                  <input id="news-name" type="text" placeholder="Quellenname" />
+                  <input id="news-url" type="url" placeholder="https://..." />
+                  <button id="btn-add-news" class="btn-primary" type="button">Quelle +</button>
+                </div>
+                <div id="news-list" class="table-wrap"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section id="tab-calendar" class="view-panel">
+          <div class="panel-card">
+            <div class="panel-head">Ausschüttungskalender</div>
+            <div id="calendar-list" class="table-wrap"></div>
+          </div>
+        </section>
+
+        <section id="tab-analytics" class="view-panel">
+          <div class="panel-card">
+            <div class="panel-head">Auswertung, Steuerquote &amp; Prognose</div>
+            <div id="analytics-cards" class="analytics-grid"></div>
+            <div id="analytics-chart" class="chart-area"></div>
+          </div>
+        </section>
+
+                <section id="tab-settings" class="view-panel">
+      <div class="panel-card">
+        <div class="panel-head">Einstellungen &amp; Hintergrundbild</div>
+        <div class="bg-customizer">
+          <div class="booking-grid">
+            <label class="field-box">Hintergrundbild-URL (z. B. /static/bg.jpg oder https://...)
+              <input id="bg-image-url" type="text" placeholder="URL einfügen oder Bilddatei wählen…" />
+            </label>
+            <label class="field-box">Eigenes Bild hochladen (lokal)
+              <input id="bg-image-file" type="file" accept="image/*" />
+            </label>
+            <label class="field-box">Kartendeckkraft (0.55 - 0.98)
+              <input id="bg-card-alpha" type="number" step="0.05" min="0.55" max="0.98" value="0.88" />
+            </label>
+            <label class="field-box">Muster / Bildstärke
+              <input id="bg-overlay-strength" type="number" step="0.05" min="0.05" max="1" value="0.35" />
+            </label>
+          </div>
+          <div class="booking-actions">
+            <button type="button" id="btn-apply-bg" class="btn-primary">Hintergrund übernehmen</button>
+            <button type="button" id="btn-clear-bg" class="btn-secondary">Hintergrund zurücksetzen</button>
           </div>
         </div>
-      </section>
-
-      <section id="tab-news" class="tab-panel">
-        <div class="card">
-          <div class="card-header"><h2>News-Quellen</h2></div>
-          <form id="news-form" class="inline-form">
-            <input type="text" id="news-name" placeholder="Quellenname" required />
-            <input type="url" id="news-url" placeholder="https://..." required />
-            <button type="submit" class="btn btn-primary">Hinzufügen</button>
-          </form>
-          <div id="news-list" class="list-stack mt-16"></div>
+        <form id="settings-form" class="settings-grid"></form>
+        <div class="booking-actions">
+          <button type="button" id="btn-save-settings" class="btn-primary">Einstellungen speichern</button>
         </div>
-      </section>
+      </div>
+    </section>
+      </main>
+    </div>
 
-      <section id="tab-settings" class="tab-panel">
-        <div class="card">
-          <div class="card-header"><h2>Einstellungen</h2></div>
-          <form id="settings-form" class="form-grid">
-            <label>Basiswährung <input type="text" id="set-base_currency" /></label>
-            <label>Datenquelle <input type="text" id="set-data_source" /></label>
-            <label>Auto-Sync <input type="text" id="set-auto_sync" /></label>
-            <label>Abgeltungsteuer (%) <input type="number" step="0.1" id="set-abgeltungssteuer_pct" /></label>
-            <label>Solidaritätszuschlag (%) <input type="number" step="0.1" id="set-soli_pct" /></label>
-            <label>Sparer-Pauschbetrag (EUR) <input type="number" step="1" id="set-freibetrag_eur" /></label>
-            <label>Export-Verzeichnis <input type="text" id="set-skrooge_export_dir" /></label>
-            <label>Dashboard KPIs (1/0) <input type="text" id="set-dash_show_kpis" /></label>
-            <label>Dashboard Chart (1/0) <input type="text" id="set-dash_show_chart" /></label>
-            <label>Dashboard Tabelle (1/0) <input type="text" id="set-dash_show_table" /></label>
-            <div class="form-actions full-row"><button type="submit" class="btn btn-primary">Speichern</button></div>
-          </form>
-        </div>
-      </section>
-    </main>
+    <footer class="statusbar" id="statusbar">
+      <span id="status-db">Datenbank wird geprüft…</span>
+      <span id="status-totals"></span>
+      <span id="status-theme">Theme: Hell (Standard)</span>
+    </footer>
   </div>
+
+  <div id="calc-modal" class="modal hidden" role="dialog" aria-label="Dividenden-Rechner">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span>Dividenden- &amp; Steuer-Rechner</span>
+        <button id="btn-close-calc" type="button">✕</button>
+      </div>
+      <div class="calc-grid">
+        <label class="field-box">Bruttobetrag <input id="calc-gross" type="number" step="0.01" value="100" /></label>
+        <label class="field-box">Steuersatz (%) <input id="calc-tax-rate" type="number" step="0.1" value="26.375" /></label>
+        <label class="field-box">FX-Kurs -&gt; EUR <input id="calc-fx" type="number" step="0.0001" value="0.92" /></label>
+      </div>
+      <div id="calc-output" class="info-text"></div>
+      <div id="mini-resize-handle" class="mini-resize-handle" title="Größe ziehen">◢</div>
+    </div>
+  </div>
+
   <script src="/static/app.js"></script>
+
+  <div id="mini-finder-modal" class="mini-modal hidden" role="dialog" aria-modal="true" aria-label="Wertpapier & Börsenplatz Schnellfenster">
+    <div class="mini-modal-card">
+      <div class="mini-modal-head">
+        <span>Wertpapier &amp; Börsenplatz — Kleines Fenster</span>
+        <button id="btn-close-mini-finder" type="button" class="mini-close-btn" title="Schließen">✕</button>
+      </div>
+      <div class="mini-modal-body">
+        <div class="finder-search-line">
+          <input id="mini-finder-query" type="text" placeholder="Ticker, Name oder ISIN eingeben (z. B. O, VHYL, AAPL)…" />
+          <select id="mini-finder-type" class="market-select">
+            <option value="Alle">Alle</option>
+            <option value="Aktie">Aktie</option>
+            <option value="ETF">ETF</option>
+          </select>
+          <button id="btn-mini-search" type="button" class="btn-secondary">Suchen</button>
+        </div>
+        <div id="mini-finder-results" class="table-wrap compact-table"></div>
+        <div class="mini-modal-footer">
+          <label class="inline-lbl">Stück:
+            <input id="mini-finder-shares" type="number" step="0.01" value="10.00" class="qty-input" />
+          </label>
+          <div class="finder-right-actions">
+            <button id="btn-mini-add-list" type="button" class="btn-secondary">In Liste einfügen</button>
+            <button id="btn-mini-add-pf" type="button" class="btn-primary">In Liste Portfolio einfügen</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
 </body>
 </html>

@@ -29,7 +29,29 @@ else:
     DB_PATH = Path(DEFAULT_DB_PATH)
 
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-db = Database(DB_PATH)
+import threading
+
+_DB_LOCK = threading.Lock()
+
+class _ThreadSafeDB:
+    def __init__(self, path: Path):
+        self._path = path
+    def _connect(self):
+        con = sqlite3.connect(self._path, check_same_thread=False)
+        con.row_factory = sqlite3.Row
+        return con
+    def __getattr__(self, name: str):
+        def _call(*args, **kwargs):
+            with _DB_LOCK:
+                inst = Database(self._path)
+                try:
+                    return getattr(inst, name)(*args, **kwargs)
+                finally:
+                    inst.conn.close()
+        return _call
+
+import sqlite3
+db = _ThreadSafeDB(DB_PATH)
 
 app = FastAPI(title="Dividenden Skrooge Web API", version="1.0.0")
 
@@ -299,6 +321,115 @@ def remove_broker(broker_id: int) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="Broker nicht gefunden")
     db.delete_broker(broker_id)
     return {"deleted": True, "id": broker_id}
+
+
+import html
+import re
+import urllib.request
+import xml.etree.ElementTree as ET
+
+
+def _clean_text(val: str) -> str:
+    txt = re.sub(r"<[^>]+>", " ", html.unescape(val or ""))
+    txt = re.sub(r"data-push=[^\s]+", " ", txt)
+    txt = re.sub(r"[\"\x27][^\"\x27]*[\"\x27]\s*>", " ", txt)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    return txt
+
+
+def _fetch_source_items(source: dict[str, Any], limit: int = 8) -> list[dict[str, Any]]:
+    name = str(source.get("name") or "Quelle").strip()
+    url = str(source.get("url") or "").strip()
+    if not url:
+        return []
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) Donovia/1.0"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+    except Exception as exc:
+        return [{
+            "title": f"{name} — Direktansicht / Quelle öffnen",
+            "source": name,
+            "url": url,
+            "date": "",
+            "summary": f"Direkter Abruf im Hintergrund blockiert ({exc}). Nutze den integrierten Viewer oder öffne die Seite direkt.",
+        }]
+
+    items: list[dict[str, Any]] = []
+    try:
+        root = ET.fromstring(raw)
+        ns = {"atom": "http://www.w3.org/2005/Atom"}
+        for elem in root.findall(".//item")[:limit]:
+            title = _clean_text(elem.findtext("title") or "")
+            link = (elem.findtext("link") or url).strip()
+            pub = _clean_text(elem.findtext("pubDate") or elem.findtext("dc:date") or "")
+            desc = _clean_text(elem.findtext("description") or "")[:220]
+            if title and "data-push" not in title.lower():
+                items.append({"title": title, "source": name, "url": link, "date": pub, "summary": desc})
+        if not items:
+            for entry in root.findall(".//atom:entry", ns)[:limit]:
+                title = _clean_text(entry.findtext("atom:title", namespaces=ns) or "")
+                link_el = entry.find("atom:link", ns)
+                link = (link_el.attrib.get("href") if link_el is not None else url) or url
+                pub = _clean_text(entry.findtext("atom:updated", namespaces=ns) or entry.findtext("atom:published", namespaces=ns) or "")
+                summary = _clean_text(entry.findtext("atom:summary", namespaces=ns) or "")[:220]
+                if title:
+                    items.append({"title": title, "source": name, "url": link, "date": pub, "summary": summary})
+        if items:
+            return items
+    except ET.ParseError:
+        pass
+
+    seen_titles: set[str] = set()
+    for m in re.finditer(r"<a[^>]+href=[\"\']([^\"\']+)[\"\'][^>]*>(.*?)</a>", raw, flags=re.IGNORECASE | re.DOTALL):
+        href = m.group(1).strip()
+        raw_inner = m.group(2)
+        if "data-push" in raw_inner.lower() or "ls;quotes" in raw_inner.lower():
+            continue
+        txt = _clean_text(raw_inner)
+        if len(txt) < 22 or len(txt) > 130 or txt.lower() in seen_titles:
+            continue
+        if href.startswith("/"):
+            base_m = re.match(r"^(https?://[^/]+)", url)
+            if base_m:
+                href = base_m.group(1) + href
+        elif not href.startswith("http"):
+            continue
+        seen_titles.add(txt.lower())
+        items.append({"title": txt, "source": name, "url": href, "date": "", "summary": f"Meldung von {name} — im Viewer oder Tab öffnen."})
+        if len(items) >= limit:
+            break
+
+    title_m = re.search(r"<title[^>]*>(.*?)</title>", raw, flags=re.IGNORECASE | re.DOTALL)
+    page_title = _clean_text(title_m.group(1)) if title_m else name
+    items.insert(0, {
+        "title": f"Startseite öffnen: {page_title or name}",
+        "source": name,
+        "url": url,
+        "date": "Direktlink",
+        "summary": "Öffnet die Zielseite direkt im integrierten Browser-Rahmen oder in einem neuen Tab.",
+    })
+    return items[:limit]
+
+
+@app.get("/api/news-feed")
+def get_news_feed(q: str = "", source: str = "") -> list[dict[str, Any]]:
+    sources = _query_all("SELECT id, name, url FROM news_sources ORDER BY id ASC")
+    all_items: list[dict[str, Any]] = []
+    for s in sources:
+        if source and str(s.get("name") or "").lower() != source.lower():
+            continue
+        all_items.extend(_fetch_source_items(s))
+    q_low = q.strip().lower()
+    if q_low:
+        all_items = [
+            it for it in all_items
+            if q_low in (it.get("title", "") + " " + it.get("summary", "") + " " + it.get("source", "")).lower()
+        ]
+    return all_items
 
 
 @app.get("/api/news-sources")
