@@ -1,6 +1,6 @@
 from datetime import date
 from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
@@ -63,6 +63,20 @@ class DividendMonthlyChart(QWidget):
         self.received_by_month = [0.0] * 12
         self.planned_by_month = [0.0] * 12
 
+    def _fg_color(self) -> QColor:
+        pal = self.palette()
+        bg = pal.color(QPalette.ColorRole.Window)
+        fg = pal.color(QPalette.ColorRole.WindowText)
+        if bg.lightness() < 128 and fg.lightness() < 128:
+            return QColor("#EAEAEA")
+        return fg
+
+    def _muted_fg_color(self) -> QColor:
+        fg = self._fg_color()
+        c = QColor(fg)
+        c.setAlpha(210)
+        return c
+
     def set_data(self, received: list[float], planned: list[float]):
         self.received_by_month = [float(x or 0.0) for x in (received + [0.0] * 12)[:12]]
         self.planned_by_month = [float(x or 0.0) for x in (planned + [0.0] * 12)[:12]]
@@ -75,13 +89,19 @@ class DividendMonthlyChart(QWidget):
 
         w, h = float(self.width()), float(self.height())
         if w < 120 or h < 90:
+            painter.end()
             return
+
+        fg = self._fg_color()
+        muted = self._muted_fg_color()
+        green_col = QColor("#2e7d32")
+        blue_col = QColor("#42a5f5")
 
         months = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"]
         totals = [self.received_by_month[i] + self.planned_by_month[i] for i in range(12)]
         max_val = max(totals + [10.0]) * 1.18
 
-        left_pad, right_pad, top_pad, bottom_pad = 44.0, 14.0, 26.0, 26.0
+        left_pad, right_pad, top_pad, bottom_pad = 44.0, 14.0, 28.0, 26.0
         plot_w = max(40.0, w - left_pad - right_pad)
         plot_h = max(30.0, h - top_pad - bottom_pad)
         base_y = top_pad + plot_h
@@ -90,9 +110,9 @@ class DividendMonthlyChart(QWidget):
         font_title.setBold(True)
         font_title.setPointSize(9)
         painter.setFont(font_title)
-        painter.setPen(QColor("#333333"))
+        painter.setPen(fg)
         painter.drawText(
-            QRectF(left_pad, 4.0, plot_w * 0.55, 18.0),
+            QRectF(left_pad, 4.0, plot_w * 0.45, 18.0),
             Qt.AlignmentFlag.AlignLeft,
             "Monatsverlauf (Netto EUR)",
         )
@@ -101,23 +121,28 @@ class DividendMonthlyChart(QWidget):
         font_small.setPointSize(8)
         painter.setFont(font_small)
 
-        leg_x = left_pad + plot_w * 0.56
+        leg_box_w = 148.0
+        leg_x = max(left_pad + plot_w * 0.48, left_pad + plot_w - leg_box_w)
+        painter.setPen(QPen(QColor("#88888866"), 1.0))
+        painter.setBrush(QColor("#00000033"))
+        painter.drawRoundedRect(QRectF(leg_x - 4.0, 3.0, leg_box_w, 19.0), 4.0, 4.0)
+
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#2e7d32"))
-        painter.drawRect(QRectF(leg_x, 8.0, 10.0, 10.0))
-        painter.setPen(QColor("#333333"))
+        painter.setBrush(green_col)
+        painter.drawRect(QRectF(leg_x + 2.0, 8.0, 10.0, 10.0))
+        painter.setPen(fg)
         painter.drawText(
-            QRectF(leg_x + 14.0, 4.0, 62.0, 18.0),
+            QRectF(leg_x + 15.0, 4.0, 56.0, 18.0),
             Qt.AlignmentFlag.AlignLeft,
             "Erhalten",
         )
 
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#1565c0"))
-        painter.drawRect(QRectF(leg_x + 76.0, 8.0, 10.0, 10.0))
-        painter.setPen(QColor("#333333"))
+        painter.setBrush(blue_col)
+        painter.drawRect(QRectF(leg_x + 74.0, 8.0, 10.0, 10.0))
+        painter.setPen(fg)
         painter.drawText(
-            QRectF(leg_x + 90.0, 4.0, 62.0, 18.0),
+            QRectF(leg_x + 87.0, 4.0, 56.0, 18.0),
             Qt.AlignmentFlag.AlignLeft,
             "Geplant",
         )
@@ -126,7 +151,7 @@ class DividendMonthlyChart(QWidget):
         painter.drawLine(int(left_pad), int(base_y), int(left_pad + plot_w), int(base_y))
         painter.drawLine(int(left_pad), int(top_pad), int(left_pad + plot_w), int(top_pad))
 
-        painter.setPen(QColor("#555555"))
+        painter.setPen(muted)
         painter.drawText(
             QRectF(2.0, top_pad - 7.0, left_pad - 6.0, 14.0),
             Qt.AlignmentFlag.AlignRight,
@@ -153,15 +178,15 @@ class DividendMonthlyChart(QWidget):
 
             painter.setPen(Qt.PenStyle.NoPen)
             if rec_h > 0:
-                painter.setBrush(QColor("#2e7d32"))
+                painter.setBrush(green_col)
                 painter.drawRect(QRectF(bx, base_y - rec_h, bar_w, rec_h))
             if pln_h > 0:
-                painter.setBrush(QColor("#1565c0"))
+                painter.setBrush(blue_col)
                 painter.drawRect(QRectF(bx, base_y - rec_h - pln_h, bar_w, pln_h))
 
             sum_v = rec_v + pln_v
             if sum_v > 0:
-                painter.setPen(QColor("#222222"))
+                painter.setPen(fg)
                 top_y = base_y - rec_h - pln_h - 14.0
                 painter.drawText(
                     QRectF(cx - step * 0.5, max(top_pad - 12.0, top_y), step, 13.0),
@@ -169,7 +194,7 @@ class DividendMonthlyChart(QWidget):
                     f"{sum_v:.0f}€",
                 )
 
-            painter.setPen(QColor("#444444"))
+            painter.setPen(muted)
             painter.drawText(
                 QRectF(cx - step * 0.5, base_y + 4.0, step, 18.0),
                 Qt.AlignmentFlag.AlignCenter,
@@ -185,6 +210,14 @@ class DividendBreakdownChart(QWidget):
         self.setMinimumHeight(185)
         self.items: list[tuple[str, float]] = []
         self.title = "Auswertung nach Wertpapier (Netto EUR)"
+
+    def _fg_color(self) -> QColor:
+        pal = self.palette()
+        bg = pal.color(QPalette.ColorRole.Window)
+        fg = pal.color(QPalette.ColorRole.WindowText)
+        if bg.lightness() < 128 and fg.lightness() < 128:
+            return QColor("#EAEAEA")
+        return fg
 
     def set_items(self, title: str, items: list[tuple[str, float]]):
         self.title = title
@@ -202,30 +235,34 @@ class DividendBreakdownChart(QWidget):
 
         w, h = float(self.width()), float(self.height())
         if w < 120 or h < 90:
+            painter.end()
             return
+
+        fg = self._fg_color()
 
         font_title = QFont(self.font())
         font_title.setBold(True)
         font_title.setPointSize(9)
         painter.setFont(font_title)
-        painter.setPen(QColor("#333333"))
+        painter.setPen(fg)
         painter.drawText(QRectF(8.0, 4.0, w - 16.0, 18.0), Qt.AlignmentFlag.AlignLeft, self.title)
 
         if not self.items:
             font_empty = QFont(self.font())
             font_empty.setItalic(True)
             painter.setFont(font_empty)
-            painter.setPen(QColor("#666666"))
+            painter.setPen(fg)
             painter.drawText(
                 QRectF(8.0, 32.0, w - 16.0, h - 40.0),
                 Qt.AlignmentFlag.AlignCenter,
                 "Keine gebuchten Ausschüttungsdaten für den aktuellen Filter.",
             )
+            painter.end()
             return
 
         max_val = max(val for _, val in self.items) * 1.15
         total_val = sum(val for _, val in self.items) or 1.0
-        palette = ["#2e7d32", "#1565c0", "#ef6c00", "#6a1b9a", "#00838f", "#5d4037"]
+        palette = ["#2e7d32", "#42a5f5", "#ef6c00", "#ab47bc", "#26c6da", "#8d6e63"]
 
         top_y = 28.0
         avail_h = max(40.0, h - top_y - 10.0)
@@ -246,7 +283,7 @@ class DividendBreakdownChart(QWidget):
             bw = (val / max_val) * bar_area_w
             pct = (val / total_val) * 100.0
 
-            painter.setPen(QColor("#222222"))
+            painter.setPen(fg)
             painter.drawText(
                 QRectF(8.0, ry, label_w - 6.0, row_h),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
@@ -257,7 +294,7 @@ class DividendBreakdownChart(QWidget):
             painter.setBrush(QColor(palette[idx % len(palette)]))
             painter.drawRect(QRectF(label_w, by, bw, bar_h))
 
-            painter.setPen(QColor("#222222"))
+            painter.setPen(fg)
             painter.drawText(
                 QRectF(label_w + bar_area_w + 6.0, ry, val_w, row_h),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
